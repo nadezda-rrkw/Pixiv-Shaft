@@ -93,9 +93,9 @@ public class SAFactory implements DownloadFileFactory {
         if (mUri == null) return;
         try {
             mOnAbort.invoke();
-        } catch (Exception e) {
+        } catch (Throwable e) {
             // 清理是 best-effort —— 失败也别遮蔽真正的下载错误。
-            android.util.Log.w("SAFactory", "abandonWrite failed: " + e.getMessage());
+            android.util.Log.w("SAFactory", "abandonWrite failed", e);
         }
     }
 

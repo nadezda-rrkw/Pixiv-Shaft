@@ -88,23 +88,20 @@ suspend fun downloadUgoira(
         }
         try {
             encodeSem.withPermit {
-                BufferedOutputStream(handle.stream).use { bos ->
+                handle.writeAndCommit { os ->
+                    val bos = BufferedOutputStream(os)
                     if (export != null) {
                         BufferedInputStream(FileInputStream(export.file)).use { bis -> bis.copyTo(bos) }
                     } else {
                         encodeFramesToGif(frames.files, frames.delaysMs, bos)
                     }
+                    bos.flush()
                 }
             }
-            handle.onFinish()
-        } catch (t: Throwable) {
-            runCatching { handle.onAbort() }
-            throw t
         } finally {
             if (export?.temporary == true) runCatching { export.file.delete() }
         }
-        // onFinish 之后的收尾必须落在 try 之外：这个 catch 会 onAbort，而 MediaStore 后端的
-        // onAbort 是 contentResolver.delete(uri) —— 已经 commit 的成品在里面抛一次就被删了。
+        // 写记录放在 writeAndCommit 之后：那之后不再有 onAbort，已提交的成品不会被回滚。
         UgoiraDownloadRecord.record(illust, handle.uri, asVideo)
         Timber.tag(TAG).i("[UGOIRA] done via 播放引擎帧序列 illust=$illustId (${frames.files.size}帧, rife=${frames.interpolated}) uri=${handle.uri}")
     }
@@ -199,23 +196,19 @@ suspend fun downloadUgoira(
                 return@withPermit
             }
             try {
-                BufferedOutputStream(handle.stream).use { bos ->
+                handle.writeAndCommit { os ->
+                    val bos = BufferedOutputStream(os)
                     if (tempVideo != null) {
                         BufferedInputStream(FileInputStream(tempVideo)).use { bis -> bis.copyTo(bos) }
                     } else {
                         encodeFramesToGif(unzipFolder, resp, bos)
                     }
+                    bos.flush()
                 }
-                handle.onFinish()
-            } catch (t: Throwable) {
-                // onAbort 让 backend 清掉部分写入的 .pending-NNNN 文件；不调用就会留 0 字节孤儿
-                runCatching { handle.onAbort() }
-                throw t
             } finally {
                 runCatching { tempVideo?.delete() }
             }
-            // 同 encodeFromFrames：写记录在 try 之外，别让收尾动作有机会触发 onAbort 把
-            // 已经 commit 的成品删掉。
+            // 同 encodeFromFrames：写记录放在 writeAndCommit 之后，不进入可回滚的作用域。
             UgoiraDownloadRecord.record(illust, handle.uri, tempVideo != null)
             Timber.tag(TAG).i("[UGOIRA] done illust=$illustId uri=${handle.uri}")
         }

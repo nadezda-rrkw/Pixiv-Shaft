@@ -1331,13 +1331,14 @@ object RenameSweeper {
         val input = runCatching { context.contentResolver.openInputStream(srcUri) }.getOrNull()
             ?: return StepOutcome.Failed("cannot open source stream")
         var bytesCopied = 0L
+        val activeContext = currentCoroutineContext()
         val targetUri = input.use { src ->
             val handle = targetBackend.open(entry.targetRelPath, entry.mime)
             try {
-                handle.stream.use { out ->
+                handle.writeAndCommit { out ->
                     val buffer = ByteArray(COPY_BUFFER_SIZE)
                     while (true) {
-                        currentCoroutineContext().ensureActive()
+                        activeContext.ensureActive()
                         val read = src.read(buffer)
                         if (read < 0) break
                         if (read > 0) {
@@ -1347,10 +1348,8 @@ object RenameSweeper {
                     }
                     out.flush()
                 }
-                handle.onFinish()
                 handle.uri
             } catch (t: Throwable) {
-                runCatching { handle.onAbort() }
                 if (t is CancellationException) throw t
                 if (StorageSpaceGuard.isOutOfSpace(t)) throw t
                 Timber.tag(TAG).w(t, "跨存储拷贝失败 %s -> %s", entry.oldFileName, entry.targetRelPath.joinTo())

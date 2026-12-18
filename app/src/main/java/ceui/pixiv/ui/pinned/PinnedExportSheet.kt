@@ -429,14 +429,10 @@ internal object PinnedExportSheet {
             rawPath,
             format.mimeType,
         ) ?: error("openRaw returned null")
-        try {
-            handle.stream.use { os ->
-                OutputStreamWriter(os, Charsets.UTF_8).use { it.write(text) }
-            }
-            handle.onFinish()
-        } catch (e: Exception) {
-            runCatching { handle.onAbort() }
-            throw e
+        handle.writeAndCommit { os ->
+            val writer = OutputStreamWriter(os, Charsets.UTF_8)
+            writer.write(text)
+            writer.flush()
         }
         return SaveResult(handle.uri, rawPath.joinTo())
     }

@@ -144,19 +144,9 @@ internal fun writeFileToDownloads(
         downloads.open(item)
     } ?: return null
 
-    var committed = false
-    try {
-        handle.stream.use { out ->
-            FileInputStream(source).use { input ->
-                input.copyTo(out)
-            }
-        }
-        handle.onFinish()
-        committed = true
-    } finally {
-        if (!committed) {
-            runCatching { handle.stream.close() }
-            runCatching { handle.onAbort() }
+    handle.writeAndCommit { out ->
+        FileInputStream(source).use { input ->
+            input.copyTo(out)
         }
     }
     return handle.uri

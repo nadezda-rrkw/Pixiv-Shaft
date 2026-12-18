@@ -81,5 +81,30 @@ interface StorageBackend {
         val stream: OutputStream,
         val onFinish: () -> Unit = {},
         val onAbort: () -> Unit = {},
-    )
+    ) {
+        /**
+         * 写入 [stream] 并提交：成功后关闭流一次再调用 [onFinish]；写入、close 或
+         * [onFinish] 失败时调用 [onAbort]，清理异常被吞掉且不遮蔽原始异常。
+         *
+         * block 不应自行关闭 [stream]。函数非 inline，block 内无法非局部 `return` 到外层
+         * 函数，只能正常返回（含 `return@writeAndCommit`）后 commit，避免绕过收尾。
+         */
+        fun <T> writeAndCommit(block: (OutputStream) -> T): T {
+            var closeAttempted = false
+            var committed = false
+            try {
+                val result = block(stream)
+                closeAttempted = true
+                stream.close()
+                onFinish()
+                committed = true
+                return result
+            } finally {
+                if (!committed) {
+                    if (!closeAttempted) runCatching { stream.close() }
+                    runCatching { onAbort() }
+                }
+            }
+        }
+    }
 }

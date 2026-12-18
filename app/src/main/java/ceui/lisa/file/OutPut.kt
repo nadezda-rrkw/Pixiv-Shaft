@@ -12,7 +12,6 @@ import ceui.pixiv.download.model.Bucket
 import ceui.pixiv.download.model.RelativePath
 import timber.log.Timber
 import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 
@@ -34,12 +33,11 @@ object OutPut {
                 Common.showToast(string(R.string.save_gif_exists))
                 return
             }
-            BufferedInputStream(FileInputStream(from)).use { bis ->
-                BufferedOutputStream(handle.stream).use { bos ->
-                    bis.copyTo(bos)
+            handle.writeAndCommit { outputStream ->
+                BufferedInputStream(FileInputStream(from)).use { bis ->
+                    bis.copyTo(outputStream)
                 }
             }
-            handle.onFinish()
             // 成品（GIF / mp4）才算「已完成」里的那条下载记录（issue #920）——
             // 中间 zip 不再写库，见 [ceui.lisa.core.Manager] 完成分支。
             UgoiraDownloadRecord.record(illust, handle.uri, asVideo)
@@ -64,12 +62,11 @@ object OutPut {
         return try {
             // openRaw 返回 null 只有 Skip 策略下「已存在」这一种情况，对调用方来说文件确实在。
             val handle = DownloadsRegistry.downloads.openRaw(bucket, path, mime) ?: return true
-            BufferedInputStream(FileInputStream(from)).use { bis ->
-                BufferedOutputStream(handle.stream).use { bos ->
-                    bis.copyTo(bos)
+            handle.writeAndCommit { outputStream ->
+                BufferedInputStream(FileInputStream(from)).use { bis ->
+                    bis.copyTo(outputStream)
                 }
             }
-            handle.onFinish()
             true
         } catch (t: Throwable) {
             Timber.e(t, "OutPut.writeRaw failed (bucket=$bucket path=${path.joinTo()})")

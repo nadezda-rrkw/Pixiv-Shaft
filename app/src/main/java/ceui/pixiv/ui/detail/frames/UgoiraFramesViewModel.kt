@@ -357,14 +357,8 @@ internal class UgoiraFramesViewModel @Inject constructor(
                     withContext(Dispatchers.IO) {
                         try {
                             val handle = DownloadsRegistry.downloads.openDerived(DownloadItems.ugoira(target, mp4), suffix)
-                            if (handle != null) {
-                                try {
-                                    handle.stream.use { s -> out.inputStream().use { it.copyTo(s) } }
-                                    handle.onFinish()
-                                } catch (t: Throwable) {
-                                    handle.onAbort()
-                                    throw t
-                                }
+                            handle?.writeAndCommit { s ->
+                                out.inputStream().use { it.copyTo(s) }
                             }
                         } finally {
                             out.delete()
@@ -398,14 +392,10 @@ internal class UgoiraFramesViewModel @Inject constructor(
                     DownloadItems.ugoiraFrame(target),
                     ClipRanges.frameSuffix(i, frames.files.size),
                 ) ?: return@count true
-                try {
-                    handle.stream.use { out -> frames.files[i].inputStream().use { it.copyTo(out) } }
-                    handle.onFinish()
-                    true
-                } catch (t: Throwable) {
-                    handle.onAbort()
-                    throw t
+                handle.writeAndCommit { out ->
+                    frames.files[i].inputStream().use { it.copyTo(out) }
                 }
+                true
             }
         }
     }

@@ -240,19 +240,9 @@ object LocalMangaViewer {
             val displayName = buildTranslatedDisplayName(sourceName, pageIndex, pageCount)
             val destination = DownloadItems.illustGalleryDestination(displayName, config)
             val handle = downloads.openRaw(Bucket.Illust, destination, "image/png") ?: return@withContext
-            var committed = false
-            try {
-                handle.stream.use { out ->
-                    FileInputStream(translatedFile).use { input ->
-                        input.copyTo(out)
-                    }
-                }
-                handle.onFinish()
-                committed = true
-            } finally {
-                if (!committed) {
-                    runCatching { handle.stream.close() }
-                    runCatching { handle.onAbort() }
+            handle.writeAndCommit { out ->
+                FileInputStream(translatedFile).use { input ->
+                    input.copyTo(out)
                 }
             }
         }

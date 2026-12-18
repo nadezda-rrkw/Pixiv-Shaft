@@ -81,16 +81,8 @@ object IllustCaptionExporter {
             // openRaw 返回 null = Skip 策略且文件已存在，按策略跳过（不算失败）。
             val handle = DownloadsRegistry.downloads.openRaw(Bucket.Caption, destination, "text/plain")
                 ?: return true
-            try {
-                handle.stream.use { it.write(buildContent(illust, caption).toByteArray(Charsets.UTF_8)) }
-                handle.onFinish()
-                true
-            } catch (t: Throwable) {
-                // 写一半失败要把 pending 行撤掉，否则 MediaStore 会留下 0 字节的
-                // `.pending-` 孤儿文件（同 ExportUtils.saveToDownloads 的处理）。
-                handle.onAbort()
-                throw t
-            }
+            handle.writeAndCommit { it.write(buildContent(illust, caption).toByteArray(Charsets.UTF_8)) }
+            true
         } catch (t: Throwable) {
             Timber.tag(TAG).w(t, "export caption failed illust=${illust.id}")
             false

@@ -44,15 +44,11 @@ fun saveImageToGallery(context: Context, imageFile: File, displayName: String) {
             // type from the extension. Falls back to image/jpeg for unknown ones.
             mimeFromName(displayName),
         ) ?: return@runCatching
-        handle.stream.use { outputStream ->
+        handle.writeAndCommit { outputStream ->
             FileInputStream(imageFile).use { inputStream ->
                 inputStream.copyTo(outputStream)
             }
         }
-        // Tell the backend the bytes are committed: clears IS_PENDING on
-        // MediaStore writes and triggers MediaScanner for SAF / legacy paths.
-        // Without this, gallery apps may not see the image until next rescan.
-        handle.onFinish()
         Toaster.show(context.getString(R.string.string_181))
     }.onFailure { ex ->
         when (ex) {
@@ -138,8 +134,7 @@ fun saveToDownloadsScopedStorage(
             path,
             "text/plain",
         ) ?: return false
-        handle.stream.use { it.write(content.toByteArray()) }
-        handle.onFinish()
+        handle.writeAndCommit { it.write(content.toByteArray()) }
         true
     } catch (e: Throwable) {
         // Low-level helper — never crashes, just reports failure to caller via

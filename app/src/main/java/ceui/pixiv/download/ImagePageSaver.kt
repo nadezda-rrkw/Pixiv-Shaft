@@ -298,12 +298,8 @@ class ImagePageSaver @Inject constructor(@ApplicationContext context: Context) {
                         DownloadItems.illustTranslated(illust, page),
                         TRANSLATED_FILENAME_SUFFIX,
                     ) ?: return@runCatching true
-                try {
-                    handle.stream.use { out -> FileInputStream(file).use { it.copyTo(out) } }
-                    handle.onFinish()
-                } catch (t: Throwable) {
-                    handle.onAbort()
-                    throw t
+                handle.writeAndCommit { out ->
+                    FileInputStream(file).use { it.copyTo(out) }
                 }
                 true
             }
@@ -379,12 +375,8 @@ class ImagePageSaver @Inject constructor(@ApplicationContext context: Context) {
                     val handle =
                         DownloadsRegistry.downloads.open(DownloadItems.illustPage(illust, page))
                             ?: return@runCatching true
-                    try {
-                        handle.stream.use { out -> FileInputStream(source).use { it.copyTo(out) } }
-                        handle.onFinish()
-                    } catch (t: Throwable) {
-                        handle.onAbort()
-                        throw t
+                    handle.writeAndCommit { out ->
+                        FileInputStream(source).use { it.copyTo(out) }
                     }
                     // 可选:标签写进 JPEG XMP 关键词(issue #938)。放在 commit 之后、onAbort 作用域之外,
                     // 免得写元数据抛错误删掉已成功的文件。整段再包一层 runCatching:即便标签取值意外抛错,

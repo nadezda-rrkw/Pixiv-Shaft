@@ -113,14 +113,10 @@ internal object DownloadExportLinks {
                     val handle = DownloadsRegistry.downloads.openRaw(
                         Bucket.Log, rawPath, "text/plain",
                     ) ?: error("openRaw returned null")
-                    try {
-                        handle.stream.use { os ->
-                            OutputStreamWriter(os, Charsets.UTF_8).use { it.write(text) }
-                        }
-                        handle.onFinish()
-                    } catch (e: Exception) {
-                        runCatching { handle.onAbort() }
-                        throw e
+                    handle.writeAndCommit { os ->
+                        val writer = OutputStreamWriter(os, Charsets.UTF_8)
+                        writer.write(text)
+                        writer.flush()
                     }
                     SaveResult(handle.uri, rawPath.joinTo())
                 }

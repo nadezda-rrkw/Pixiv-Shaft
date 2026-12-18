@@ -94,9 +94,9 @@ class Android10DownloadFactory22(
         if (_uri == null) return
         try {
             onAbort()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // 清理是 best-effort —— 失败也别遮蔽真正的下载错误。
-            android.util.Log.w("Android10DownloadFactory22", "abandonWrite failed: ${e.message}")
+            android.util.Log.w("Android10DownloadFactory22", "abandonWrite failed", e)
         }
     }
 

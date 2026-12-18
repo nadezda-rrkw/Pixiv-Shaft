@@ -47,18 +47,19 @@ internal object ExportUtils {
         ) ?: return null
         // The backend throws deliberately-actionable, OEM-specific messages
         // (e.g. "下载目录被系统占用，无法写入 …/，请在文件管理器删掉同名旧文件后重试"
-        // on vivo / MIUI / HarmonyOS skins) that the user must see. On a
-        // mid-write failure, abort the pending row first — otherwise a 0-byte
-        // `.pending-` orphan leaks and trips the same guard on the next try —
-        // then rethrow so the caller surfaces the real cause.
-        try {
-            handle.stream.use { writer(it) }
-            handle.onFinish()
-        } catch (t: Throwable) {
-            handle.onAbort()
-            throw t
-        }
+        // on vivo / MIUI / HarmonyOS skins) that the user must see. writeAndCommit
+        // aborts the pending row on failure and rethrows so the caller surfaces
+        // the real cause.
+        handle.writeAndCommit { out -> writer(NonClosingOutputStream(out)) }
         return handle.uri
+    }
+
+    /** 允许调用方关闭自己的编码/压缩包装流，但不提前关闭底层 WriteHandle 流。 */
+    private class NonClosingOutputStream(private val out: OutputStream) : OutputStream() {
+        override fun write(b: Int) = out.write(b)
+        override fun write(b: ByteArray, off: Int, len: Int) = out.write(b, off, len)
+        override fun flush() = out.flush()
+        override fun close() = out.flush()
     }
 
     /** Replace all `<br/>`-like HTML tags with newlines and strip remaining markup. */

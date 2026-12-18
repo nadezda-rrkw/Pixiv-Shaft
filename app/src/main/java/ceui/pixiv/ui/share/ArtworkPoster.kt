@@ -156,19 +156,9 @@ internal object ArtworkPosterExporter {
                 POSTER_FILENAME_SUFFIX,
             ) ?: return Uri.EMPTY
 
-            var committed = false
-            try {
-                handle.stream.use { stream ->
-                    check(poster.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, stream)) {
-                        context.getString(R.string.artwork_poster_encode_failed)
-                    }
-                }
-                handle.onFinish()
-                committed = true
-            } finally {
-                if (!committed) {
-                    runCatching { handle.stream.close() }
-                    runCatching { handle.onAbort() }
+            handle.writeAndCommit { stream ->
+                check(poster.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, stream)) {
+                    context.getString(R.string.artwork_poster_encode_failed)
                 }
             }
             return handle.uri

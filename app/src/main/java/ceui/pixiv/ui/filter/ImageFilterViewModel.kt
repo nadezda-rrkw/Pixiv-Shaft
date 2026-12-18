@@ -370,12 +370,8 @@ class ImageFilterViewModel @Inject constructor(
             DownloadItems.illustFiltered(illust, page, png),
             "_filter_${s.fileTag()}",
         ) ?: return@withContext
-        try {
-            handle.stream.use { out -> file.inputStream().use { it.copyTo(out) } }
-            handle.onFinish()
-        } catch (t: Throwable) {
-            handle.onAbort()
-            throw t
+        handle.writeAndCommit { out ->
+            file.inputStream().use { it.copyTo(out) }
         }
     }
 
