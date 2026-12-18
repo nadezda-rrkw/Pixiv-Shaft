@@ -4,15 +4,15 @@ import android.text.TextUtils;
 import android.view.View;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import ceui.lisa.R;
-import ceui.lisa.activities.Shaft;
-import ceui.lisa.database.AppDatabase;
-import ceui.lisa.database.UserEntity;
+import ceui.lisa.core.JavaAsync;
 import ceui.lisa.databinding.FragmentEditAccountBinding;
 import ceui.lisa.http.LegacyApiCalls;
 import ceui.pixiv.api.model.AccountResponse;
 import ceui.lisa.utils.Common;
 import ceui.lisa.utils.Local;
+import timber.log.Timber;
 
 import ceui.pixiv.session.SessionManager;
 
@@ -89,33 +89,26 @@ public class FragmentEditAccount extends BaseFragment<FragmentEditAccountBinding
                     Common.showToast("正在修改密码");
                     LegacyApiCalls.editAccount(this, SessionManager.INSTANCE.getBearerToken(),
                             null, null, currentPassword, baseBind.userNewPassword.getText().toString(),
-                            accountEditResponse -> {
-                        Local.getUser().getUser().setPassword(baseBind.userNewPassword.getText().toString());
-                        saveUser();
-                        mActivity.finish();
-                        Common.showToast("密码修改成功");
-                    });
+                            accountEditResponse -> saveEditedAccount(
+                                    null,
+                                    baseBind.userNewPassword.getText().toString(),
+                                    "密码修改成功", false));
                 } else if (!isPixivIdNotChanged && isPasswordNotChanged) {
                     Common.showToast("正在修改PixivID");
                     LegacyApiCalls.editAccount(this, SessionManager.INSTANCE.getBearerToken(),
                             null, baseBind.pixivId.getText().toString(), currentPassword, null,
-                            accountEditResponse -> {
-                        Local.getUser().getUser().setAccount(baseBind.pixivId.getText().toString());
-                        saveUser();
-                        mActivity.finish();
-                        Common.showToast("PixivID修改成功");
-                    });
+                            accountEditResponse -> saveEditedAccount(
+                                    baseBind.pixivId.getText().toString(),
+                                    null,
+                                    "PixivID修改成功", false));
                 } else if (!isPixivIdNotChanged && !isPasswordNotChanged) {
                     Common.showToast("正在修改PixivID 和密码");
                     LegacyApiCalls.editAccount(this, SessionManager.INSTANCE.getBearerToken(),
                             null, baseBind.pixivId.getText().toString(), currentPassword, baseBind.userNewPassword.getText().toString(),
-                            accountEditResponse -> {
-                        Local.getUser().getUser().setAccount(baseBind.pixivId.getText().toString());
-                        Local.getUser().getUser().setPassword(baseBind.userNewPassword.getText().toString());
-                        saveUser();
-                        mActivity.finish();
-                        Common.showToast("PixivID 和密码修改成功");
-                    });
+                            accountEditResponse -> saveEditedAccount(
+                                    baseBind.pixivId.getText().toString(),
+                                    baseBind.userNewPassword.getText().toString(),
+                                    "PixivID 和密码修改成功", false));
                 }
             } else {
                 if (TextUtils.isEmpty(baseBind.pixivId.getText().toString())) {
@@ -132,38 +125,28 @@ public class FragmentEditAccount extends BaseFragment<FragmentEditAccountBinding
                 if (isPixivIdNotChanged && isPasswordNotChanged) {
                     LegacyApiCalls.editAccount(this, SessionManager.INSTANCE.getBearerToken(),
                             baseBind.emailAddress.getText().toString(), null, currentPassword, null,
-                            accountEditResponse -> {
-                        mActivity.finish();
-                        Common.showToast("验证邮件发送成功！", true);
-                    });
+                            accountEditResponse -> finishAfterEditRequest("验证邮件发送成功！"));
                 } else if (!isPixivIdNotChanged && isPasswordNotChanged) {
                     LegacyApiCalls.editAccount(this, SessionManager.INSTANCE.getBearerToken(),
                             baseBind.emailAddress.getText().toString(), baseBind.pixivId.getText().toString(), currentPassword, null,
-                            accountEditResponse -> {
-                        Local.getUser().getUser().setAccount(baseBind.pixivId.getText().toString());
-                        saveUser();
-                        mActivity.finish();
-                        Common.showToast("验证邮件发送成功！", true);
-                    });
+                            accountEditResponse -> saveEditedAccount(
+                                    baseBind.pixivId.getText().toString(),
+                                    null,
+                                    "验证邮件发送成功！", true));
                 } else if (isPixivIdNotChanged && !isPasswordNotChanged) {
                     LegacyApiCalls.editAccount(this, SessionManager.INSTANCE.getBearerToken(),
                             baseBind.emailAddress.getText().toString(), null, currentPassword, baseBind.userNewPassword.getText().toString(),
-                            accountEditResponse -> {
-                        Local.getUser().getUser().setPassword(baseBind.userNewPassword.getText().toString());
-                        saveUser();
-                        mActivity.finish();
-                        Common.showToast("验证邮件发送成功！", true);
-                    });
+                            accountEditResponse -> saveEditedAccount(
+                                    null,
+                                    baseBind.userNewPassword.getText().toString(),
+                                    "验证邮件发送成功！", true));
                 } else if (!isPixivIdNotChanged && !isPasswordNotChanged) {
                     LegacyApiCalls.editAccount(this, SessionManager.INSTANCE.getBearerToken(),
                             baseBind.emailAddress.getText().toString(), baseBind.pixivId.getText().toString(), currentPassword, baseBind.userNewPassword.getText().toString(),
-                            accountEditResponse -> {
-                        Local.getUser().getUser().setPassword(baseBind.userNewPassword.getText().toString());
-                        Local.getUser().getUser().setAccount(baseBind.pixivId.getText().toString());
-                        saveUser();
-                        mActivity.finish();
-                        Common.showToast("验证邮件发送成功！", true);
-                    });
+                            accountEditResponse -> saveEditedAccount(
+                                    baseBind.pixivId.getText().toString(),
+                                    baseBind.userNewPassword.getText().toString(),
+                                    "验证邮件发送成功！", true));
                 }
             }
         } else {
@@ -182,16 +165,16 @@ public class FragmentEditAccount extends BaseFragment<FragmentEditAccountBinding
                     Common.showToast("正在修改密码");
                     LegacyApiCalls.editAccount(this, SessionManager.INSTANCE.getBearerToken(),
                             null, null, currentPassword, baseBind.userNewPassword.getText().toString(),
-                            accountEditResponse -> {
-                        Local.getUser().getUser().setPassword(baseBind.userNewPassword.getText().toString());
-                        saveUser();
-                        mActivity.finish();
-                        Common.showToast("密码修改成功");
-                    });
+                            accountEditResponse -> saveEditedAccount(
+                                    null,
+                                    baseBind.userNewPassword.getText().toString(),
+                                    "密码修改成功", false));
                 }
             } else {
                 //邮箱地址不为空
-                boolean isEmailNotChanged = baseBind.emailAddress.getText().toString().equals(Local.getUser().getUser().getMail_address());
+                boolean isEmailNotChanged = TextUtils.equals(
+                        baseBind.emailAddress.getText().toString(),
+                        SessionManager.INSTANCE.getMailAddress());
                 if (isEmailNotChanged) {
                     if (isPasswordNotChanged) {
                         Common.showToast("你还没有做任何修改");
@@ -199,43 +182,73 @@ public class FragmentEditAccount extends BaseFragment<FragmentEditAccountBinding
                         Common.showToast("正在修改密码");
                         LegacyApiCalls.editAccount(this, SessionManager.INSTANCE.getBearerToken(),
                                 null, null, currentPassword, baseBind.userNewPassword.getText().toString(),
-                                accountEditResponse -> {
-                            Local.getUser().getUser().setPassword(baseBind.userNewPassword.getText().toString());
-                            saveUser();
-                            mActivity.finish();
-                            Common.showToast("密码修改成功");
-                        });
+                                accountEditResponse -> saveEditedAccount(
+                                        null,
+                                        baseBind.userNewPassword.getText().toString(),
+                                        "密码修改成功", false));
                     }
                 } else {
                     if (isPasswordNotChanged) {
                         LegacyApiCalls.editAccount(this, SessionManager.INSTANCE.getBearerToken(),
                                 baseBind.emailAddress.getText().toString(), null, currentPassword, null,
-                                accountEditResponse -> {
-                            mActivity.finish();
-                            Common.showToast("验证邮件发送成功！", true);
-                        });
+                                accountEditResponse -> finishAfterEditRequest("验证邮件发送成功！"));
                     } else {
                         LegacyApiCalls.editAccount(this, SessionManager.INSTANCE.getBearerToken(),
                                 baseBind.emailAddress.getText().toString(), null, currentPassword, baseBind.userNewPassword.getText().toString(),
-                                accountEditResponse -> {
-                            Local.getUser().getUser().setPassword(baseBind.userNewPassword.getText().toString());
-                            saveUser();
-                            mActivity.finish();
-                            Common.showToast("验证邮件发送成功！", true);
-                        });
+                                accountEditResponse -> saveEditedAccount(
+                                        null,
+                                        baseBind.userNewPassword.getText().toString(),
+                                        "验证邮件发送成功！", true));
                     }
                 }
             }
         }
     }
 
-    private void saveUser() {
-        AccountResponse currentUser = Local.getUser();
-        Local.saveUser(currentUser);
-        UserEntity userEntity = new UserEntity();
-        userEntity.setLoginTime(System.currentTimeMillis());
-        userEntity.setUserID(currentUser.getUser().getId());
-        userEntity.setUserGson(Shaft.sGson.toJson(currentUser));
-        AppDatabase.getAppDatabase(mContext).downloadDao().insertUser(userEntity);
+    private void finishAfterEditRequest(String successToast) {
+        if (mActivity != null && !mActivity.isFinishing() && !mActivity.isDestroyed()) {
+            mActivity.finish();
+        }
+        Common.showToast(successToast, true);
+    }
+
+    private void saveEditedAccount(@Nullable String newAccount, @Nullable String newPassword,
+                                   @NonNull String successToast, boolean longToast) {
+        JavaAsync.runDetached(
+                () -> {
+                    AccountResponse currentUser = Local.getUser();
+                    if (currentUser == null || currentUser.getUser() == null) {
+                        throw new IllegalStateException("edit account: no persisted user");
+                    }
+                    if (newAccount != null) {
+                        currentUser.getUser().setAccount(newAccount);
+                    }
+                    if (newPassword != null) {
+                        currentUser.getUser().setPassword(newPassword);
+                    }
+                    return currentUser;
+                },
+                currentUser -> Local.persistLoggedInUserAsync(
+                        currentUser,
+                        () -> onEditAccountSaved(successToast, longToast),
+                        this::onEditAccountFailed),
+                this::onEditAccountFailed
+        );
+    }
+
+    private void onEditAccountSaved(String successToast, boolean longToast) {
+        if (mActivity != null && !mActivity.isFinishing() && !mActivity.isDestroyed()) {
+            mActivity.finish();
+        }
+        if (longToast) {
+            Common.showToast(successToast, true);
+        } else {
+            Common.showToast(successToast);
+        }
+    }
+
+    private void onEditAccountFailed(Throwable throwable) {
+        Timber.e(throwable, "edit account persistence failed");
+        Common.showToast("修改失败");
     }
 }

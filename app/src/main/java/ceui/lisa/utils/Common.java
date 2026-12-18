@@ -38,6 +38,7 @@ import ceui.lisa.R;
 import ceui.lisa.activities.MainActivity;
 import ceui.lisa.activities.Shaft;
 import ceui.lisa.activities.TemplateActivity;
+import ceui.lisa.core.JavaAsync;
 import ceui.pixiv.download.DownloadsRegistry;
 import ceui.pixiv.session.SessionManager;
 import ceui.lisa.activities.UActivity;
@@ -136,18 +137,34 @@ public class Common {
     }
 
     /**
-     * 退出登录的收尾：清会话 + 回登录页。
+     * 退出登录的收尾：先在主线程封住旧会话并吊销、置空内存会话，再后台清两份落盘。
      *
      * 用应用 context 起 Activity（同 {@link #restart()}）：调用方那一页可能在清理跑完之前
      * 就被用户关掉了，拿一个已销毁的 Activity 去 startActivity 会直接抛。
+     * 清会话包含 SharedPreferences commit，必须等后台确认两份存储都清空再起登录页；
+     * 清盘失败时保持当前页并提示，绝不带着残留旧会话跳登录页。
      */
     private static void finishLogOut() {
-        SessionManager.INSTANCE.updateSession(null);
         Context app = Shaft.getContext();
         Intent intent = new Intent(app, TemplateActivity.class);
         intent.putExtra(TemplateActivity.EXTRA_FRAGMENT, TemplateRoute.LOGIN.key);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-        app.startActivity(intent);
+        long logoutGeneration = SessionManager.INSTANCE.beginLogout();
+        JavaAsync.runDetached(
+                () -> SessionManager.INSTANCE.finishLogout(logoutGeneration),
+                cleared -> {
+                    if (cleared) {
+                        app.startActivity(intent);
+                    } else {
+                        Timber.w("finishLogOut: clearing persisted session failed, keeping current screen");
+                        Common.showToast(R.string.refresh_token_persist_error_toast);
+                    }
+                },
+                throwable -> {
+                    Timber.w(throwable, "finishLogOut: clearing session failed");
+                    Common.showToast(R.string.refresh_token_persist_error_toast);
+                }
+        );
     }
 
     public static <T> void showLog(T t) {

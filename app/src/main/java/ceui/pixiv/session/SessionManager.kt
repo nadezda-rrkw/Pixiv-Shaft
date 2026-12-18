@@ -3,6 +3,7 @@ package ceui.pixiv.session
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.os.Looper
 import android.os.SystemClock
 import androidx.lifecycle.LiveData
 import ceui.lisa.activities.TemplateActivity
@@ -53,6 +54,11 @@ object SessionManager {
     private val prefStore: MMKV by lazy {
         MMKV.defaultMMKV()
     }
+
+    private val sessionLock = Any()
+    @Volatile private var logoutInProgress = false
+    private var sessionGeneration = 0L
+    private val accountSwitchInProgress = AtomicBoolean(false)
 
     val isLoggedIn: Boolean
         get() {
@@ -305,38 +311,112 @@ object SessionManager {
     }
 
     fun updateSession(userModel: AccountResponse?) {
-        revokeAuthSessionIfAccountChanges(userModel)
         if (userModel == null) {
-            clearPersistedSession()
-            _loggedInAccount.value = AccountResponse()
-        } else {
-            prefStore.putString(USER_KEY, gson.toJson(userModel))
-            _loggedInAccount.value = userModel
+            val generation = beginLogout()
+            if (!finishLogout(generation)) {
+                Timber.w("updateSession(null): clearing persisted session failed")
+            }
+            return
         }
+        revokeAuthSessionIfAccountChanges(userModel)
+        writeSession(userModel, publishImmediately = true)
     }
 
+    /**
+     * 与 [updateSession] 相同，但 LiveData 走 postValue，可在后台线程调用；
+     * {@code userModel == null} 时会同步清盘（含 SharedPreferences commit），调用方须已在 IO 线程。
+     */
     fun postUpdateSession(userModel: AccountResponse?) {
-        revokeAuthSessionIfAccountChanges(userModel)
         if (userModel == null) {
-            clearPersistedSession()
-            _loggedInAccount.postValue(AccountResponse())
-        } else {
+            val generation = beginLogout()
+            if (!finishLogout(generation)) {
+                Timber.w("postUpdateSession(null): clearing persisted session failed")
+            }
+            return
+        }
+        revokeAuthSessionIfAccountChanges(userModel)
+        writeSession(userModel, publishImmediately = false)
+    }
+
+    private fun writeSession(userModel: AccountResponse, publishImmediately: Boolean) {
+        synchronized(sessionLock) {
+            sessionGeneration++
+            logoutInProgress = false
             prefStore.putString(USER_KEY, gson.toJson(userModel))
+        }
+        if (publishImmediately) {
+            _loggedInAccount.value = userModel
+        } else {
             _loggedInAccount.postValue(userModel)
         }
     }
 
     /**
-     * 退出登录要把会话的**两份**落盘一起清掉：MMKV 这份，和 [Local.saveUser] 每次登录 / 切号
-     * 顺手写进 legacy SharedPreferences 的那份副本（含 refresh_token）。
-     *
-     * 只清 MMKV 的话，下次冷启动 [initialize] 读到空会话就走 [migrateFromLegacyIfNeeded]，
-     * 把那份副本当成老版本待迁移的数据写回来 —— 刚退出（甚至刚勾了「删除账号信息」）的账号
-     * 原样复活（#1330）。用 commit 不用 apply：退出后马上杀进程正是复现路径，apply 来不及落盘。
+     * 退出登录第一步（可在主线程调用）：封住会话写入、吊销当前账号授权态并把内存会话置空。
+     * 返回的 generation 交给 [finishLogout] 校验，防止过期的后台清盘覆盖之后的新登录。
      */
-    private fun clearPersistedSession() {
-        prefStore.putString(USER_KEY, "")
-        Shaft.sPreferences?.edit()?.remove(Local.USER)?.commit()
+    fun beginLogout(): Long {
+        val generation: Long
+        synchronized(sessionLock) {
+            sessionGeneration++
+            generation = sessionGeneration
+            logoutInProgress = true
+        }
+        revokeAuthSessionIfAccountChanges(null)
+        publishEmptySession()
+        return generation
+    }
+
+    /**
+     * 退出登录第二步（阻塞写盘，必须在后台线程调用）：先清空 MMKV，再 commit 移除 legacy
+     * SharedPreferences 里的副本，最终两份落盘都为空。generation 过期或任一份清盘失败返回 false，
+     * 且保留登出态、拒绝旧会话再写回；调用方失败时不得继续导航到登录页。
+     */
+    fun finishLogout(generation: Long): Boolean {
+        val mmkvCleared = synchronized(sessionLock) {
+            if (sessionGeneration != generation || !logoutInProgress) {
+                return false
+            }
+            runCatching {
+                prefStore.putString(USER_KEY, "")
+                prefStore.getString(USER_KEY, "").isNullOrEmpty()
+            }.getOrDefault(false)
+        }
+        if (!mmkvCleared) {
+            Timber.e("finishLogout: clearing MMKV session failed")
+            return false
+        }
+        val legacyCleared = runCatching {
+            val prefs = Shaft.sPreferences
+            if (prefs == null) {
+                true
+            } else {
+                val editor = prefs.edit()
+                editor.remove(Local.USER)
+                editor.commit() && !prefs.contains(Local.USER)
+            }
+        }.getOrDefault(false)
+        if (!legacyCleared) {
+            Timber.e("finishLogout: clearing legacy SharedPreferences session failed")
+            return false
+        }
+        publishEmptySession()
+        return true
+    }
+
+    private fun publishEmptySession() {
+        val empty = AccountResponse()
+        if (runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)) {
+            _loggedInAccount.value = empty
+        } else {
+            _loggedInAccount.postValue(empty)
+        }
+    }
+
+    fun tryStartAccountSwitch(): Boolean = accountSwitchInProgress.compareAndSet(false, true)
+
+    fun endAccountSwitch() {
+        accountSwitchInProgress.set(false)
     }
 
     private fun revokeAuthSessionIfAccountChanges(next: AccountResponse?) {
@@ -412,7 +492,7 @@ object SessionManager {
      */
     @JvmOverloads
     fun ingestFreshUser(fresh: User?, uid: Long, premium: Boolean? = null) {
-        if (fresh == null || !fresh.exist()) return
+        if (logoutInProgress || fresh == null || !fresh.exist()) return
         val current = _loggedInAccount.value ?: return
         val old = current.user ?: return
         if (old.id != uid) return
@@ -425,12 +505,22 @@ object SessionManager {
         // 真实头像只有 user/detail 才有，不刷的话账号管理页的「其他账号」永远显示占位。
         // 放 IO —— 这条路径每次回前台都会走，不该在主线程上碰 Room。
         profileSyncScope.launch {
+            if (logoutInProgress || _loggedInAccount.value?.user?.id != uid) return@launch
             runCatching { Local.refreshStoredUser(merged) }
                 .onFailure { Timber.w(it, "refresh stored account failed") }
         }
         if (mergedUser == old) return
-        prefStore.putString(USER_KEY, gson.toJson(merged))
-        _loggedInAccount.value = merged
+        val expectedRefreshToken = current.refresh_token
+        synchronized(sessionLock) {
+            val latest = _loggedInAccount.value
+            if (logoutInProgress || latest == null ||
+                latest.user?.id != uid || latest.refresh_token != expectedRefreshToken
+            ) {
+                return
+            }
+            prefStore.putString(USER_KEY, gson.toJson(merged))
+            _loggedInAccount.value = merged
+        }
         if (mergedUser.is_premium != old.is_premium) {
             // 会员状态变了就立刻上报，不等下一次 token 刷新（可能一小时后，也可能一直不来）。
             // 借号池是按上报值派发的：会员过期后还挂在池子里，借号的人会白白花掉一次额度；
@@ -611,9 +701,13 @@ object SessionManager {
                     .e(ex, "refresh rejected as INVALID refresh token → signing out + restart")
                 Shaft.getContext().appServices().analytics
                     .logout(ceui.pixiv.analytics.Analytics.LogoutReason.TOKEN_INVALID)
-                postUpdateSession(null)
-                Common.showToast(R.string.string_340)
-                Common.restart()
+                val logoutGeneration = beginLogout()
+                if (finishLogout(logoutGeneration)) {
+                    Common.showToast(R.string.string_340)
+                    Common.restart()
+                } else {
+                    Timber.tag("TokenRefresh").e("clearing persisted session failed after invalid refresh token")
+                }
                 null
             } catch (ex: Exception) {
                 Timber.tag("TokenRefresh").e(ex, "refresh failed (transient), keeping session")
@@ -640,25 +734,37 @@ object SessionManager {
         freshPremium: Boolean? = null,
         freshXRestrict: Int? = null,
     ) {
-        val existing = _loggedInAccount.value ?: AccountResponse()
+        if (logoutInProgress) return
+        val existing = _loggedInAccount.value ?: return
+        val existingUser = existing.user ?: return
+        if (existing.refresh_token.isNullOrEmpty() || existing.access_token.isNullOrEmpty()) return
         val updated =
             existing.copy(
                 access_token = accessToken,
                 refresh_token = refreshToken,
                 expires_in = expiresIn,
                 user =
-                    if (freshPremium == null && freshXRestrict == null) existing.user
-                    else existing.user?.let { user ->
-                        user.copy(
-                            is_premium = freshPremium ?: user.is_premium,
-                            x_restrict = freshXRestrict ?: user.x_restrict,
-                        )
-                    },
+                    if (freshPremium == null && freshXRestrict == null) existingUser
+                    else existingUser.copy(
+                        is_premium = freshPremium ?: existingUser.is_premium,
+                        x_restrict = freshXRestrict ?: existingUser.x_restrict,
+                    ),
             )
-        if (freshPremium != null) markPremiumObserved(existing.user?.id ?: 0L)
-        PixivActions.bindAccountOnline(existing.user?.id ?: 0L, updated)
-        prefStore.putString(USER_KEY, gson.toJson(updated))
-        _loggedInAccount.value = updated
+        var applied = false
+        synchronized(sessionLock) {
+            val current = _loggedInAccount.value
+            if (!logoutInProgress && current != null &&
+                current.user?.id == existingUser.id &&
+                current.refresh_token == existing.refresh_token
+            ) {
+                prefStore.putString(USER_KEY, gson.toJson(updated))
+                _loggedInAccount.value = updated
+                applied = true
+            }
+        }
+        if (!applied) return
+        if (freshPremium != null) markPremiumObserved(existingUser.id)
+        PixivActions.bindAccountOnline(existingUser.id, updated)
     }
 
     /**

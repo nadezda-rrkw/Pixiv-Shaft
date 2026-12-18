@@ -142,8 +142,11 @@ public class FragmentEditFile extends BaseLazyFragment<FragmentEditFileBinding> 
                         AccountResponse newUser = response.body();
                         if (newUser != null) {
                             newUser.getUser().set_login(true);
-                            Local.saveUser(newUser);
-                            mActivity.finish();
+                            Local.saveUserAsync(newUser, () -> {
+                                if (mActivity != null && !mActivity.isFinishing() && !mActivity.isDestroyed()) {
+                                    mActivity.finish();
+                                }
+                            }, null);
                         }
                     }
                     baseBind.progress.setVisibility(View.INVISIBLE);

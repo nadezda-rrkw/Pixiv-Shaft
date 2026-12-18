@@ -40,6 +40,7 @@ import ceui.lisa.R
 import ceui.lisa.activities.MainActivity
 import ceui.lisa.activities.Shaft
 import ceui.lisa.activities.TemplateActivity
+import ceui.lisa.core.JavaAsync
 import ceui.lisa.databinding.ActivityLoginBinding
 import ceui.lisa.databinding.ItemLanguageRowBinding
 import ceui.pixiv.analytics.Analytics
@@ -1124,11 +1125,26 @@ class FragmentLogin : BaseFragment<ActivityLoginBinding>() {
             Common.showToast("账号信息格式不正确，导入失败", 3)
             return
         }
-        Local.persistLoggedInUser(exportUser)
-        analytics.login(Analytics.LoginMethod.IMPORT)
-        Common.showToast("导入成功", 2)
-        startActivity(Intent(mContext, MainActivity::class.java))
-        mActivity.finish()
+        val host = activity ?: return
+        JavaAsync.appScope.launch {
+            try {
+                withContext(Dispatchers.IO) { Local.persistLoggedInUser(exportUser) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "Imported account persistence failed")
+                if (!SessionManager.isLoggedIn) {
+                    analytics.loginPersistFailed(Analytics.LoginMethod.IMPORT)
+                    Common.showToast("账号信息保存失败，导入失败", 3)
+                    return@launch
+                }
+            }
+            analytics.login(Analytics.LoginMethod.IMPORT)
+            if (host.isFinishing || host.isDestroyed) return@launch
+            Common.showToast("导入成功", 2)
+            host.startActivity(Intent(host, MainActivity::class.java))
+            host.finish()
+        }
     }
 
     /** 浏览器 OAuth 真正要打开了才记，结果在 OutWakeActivity 的回调里记。 */

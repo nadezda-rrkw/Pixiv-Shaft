@@ -112,7 +112,11 @@ public class TokenInterceptor implements Interceptor {
     private static void logoutAndRestart() {
         ceui.pixiv.services.ServiceProviderKt.appServices(Shaft.getContext()).getAnalytics()
                 .logout(ceui.pixiv.analytics.Analytics.LogoutReason.TOKEN_INVALID);
-        SessionManager.INSTANCE.postUpdateSession(null);
+        long logoutGeneration = SessionManager.INSTANCE.beginLogout();
+        if (!SessionManager.INSTANCE.finishLogout(logoutGeneration)) {
+            Timber.tag("TokenRefresh").w("logout: clearing persisted session failed, keeping current screen");
+            return;
+        }
         Common.showToast(R.string.string_340);
         Common.restart();
     }

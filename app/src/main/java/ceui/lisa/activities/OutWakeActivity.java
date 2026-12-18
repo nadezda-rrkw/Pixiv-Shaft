@@ -52,10 +52,10 @@ public class OutWakeActivity extends BaseActivity<ActivityOutWakeBinding> {
     // 回调重投递)仍能去重,避免同一个 code 交换两次。#892
     private static String sHandledLoginCode = null;
     /**
-     * 进行中的 OAuth 换 token：true 表示 sHandledLoginCode 对应的请求还没回来。
-     * 换 token 挂在进程级 scope 上不随本页取消；配置变更重建后的实例靠这个标记知道
+     * 进行中的 OAuth 登录：true 表示 sHandledLoginCode 对应的换 token 或登录态落库还没结束。
+     * 整段流程挂在进程级 scope 上不随本页取消；配置变更重建后的实例靠这个标记知道
      * 「结果还在路上」，登记自己为 sLoginWaiter 接管回调，而不是按 isLoggedIn() 立刻二选一
-     * （那会在网络往返期间先把用户送回登录页，几百毫秒后登录态又落库——状态错乱）。
+     * （那会在网络往返/写盘期间先把用户送回登录页，随后登录态又落库——状态错乱）。
      */
     private static boolean sLoginInFlight = false;
     private static java.lang.ref.WeakReference<OutWakeActivity> sLoginWaiter = null;
@@ -294,7 +294,7 @@ public class OutWakeActivity extends BaseActivity<ActivityOutWakeBinding> {
         String loginCode = uri.getQueryParameter("code");
         if (loginCode != null && loginCode.equals(sHandledLoginCode)) {
             if (sLoginInFlight) {
-                // 上一个实例发起的换 token 还没回来（配置变更重建）：接管回调，继续停在 loading 页。
+                // 上一个实例发起的登录流程（换 token / 落库）还没结束：接管回调，继续停在 loading 页。
                 sLoginWaiter = new java.lang.ref.WeakReference<>(this);
                 return;
             }
@@ -311,7 +311,7 @@ public class OutWakeActivity extends BaseActivity<ActivityOutWakeBinding> {
         sLoginWaiter = new java.lang.ref.WeakReference<>(this);
         Common.showToast(getString(R.string.trying_login));
         // 换 token 是进程级动作，不能随 Activity 取消：深色模式/语言切换等不在 configChanges 里的
-        // 配置变更会重建本页，结果由 sLoginWaiter 里活着的那个实例接手跑完整的 handleLoginResult。
+        // 配置变更会重建本页，结果由 sLoginWaiter 里活着的那个实例接手跑完整的落库与终局导航。
         Analytics loginAnalytics = this.analytics;
         JavaAsync.runDetached(() -> PixivLogin.INSTANCE.handleCallback(uri), result -> {
             // 在宿主判空之前记：用户中途离开本页时登录照样会落库，结果也照样要算进转化。
@@ -323,17 +323,26 @@ public class OutWakeActivity extends BaseActivity<ActivityOutWakeBinding> {
                     loginAnalytics.login(Analytics.LoginMethod.OAUTH);
                 }
             }
-            OutWakeActivity host = takeLoginWaiter();
-            if (host == null) {
-                // 没有活着的宿主（用户已退出本页）：只把登录态落库，不导航不弹窗。
-                if (result instanceof PixivOAuthResult.Success) {
-                    Local.persistLoggedInUser(Shaft.sGson.fromJson(
-                            ((PixivOAuthResult.Success) result).getRawBody(), AccountResponse.class));
-                }
+            if (result instanceof PixivOAuthResult.Success) {
+                AccountResponse userModel = Shaft.sGson.fromJson(
+                        ((PixivOAuthResult.Success) result).getRawBody(), AccountResponse.class);
+                // 落库期间保持 in-flight 与 waiter，重建后的实例照常登记并接管终局导航。
+                Local.persistLoggedInUserAsync(userModel, () -> {
+                    OutWakeActivity host = takeLoginWaiter();
+                    if (host == null) return;
+                    host.onLoginPersisted(userModel);
+                }, throwable -> {
+                    OutWakeActivity host = takeLoginWaiter();
+                    if (host == null) return;
+                    host.onLoginPersistFailed();
+                });
                 return;
             }
-            host.handleLoginResult(result);
+            OutWakeActivity host = takeLoginWaiter();
+            if (host == null) return;
+            host.handleLoginFailure((PixivOAuthResult.Failure) result);
         }, throwable -> {
+            // 换 token 本身失败：先结算 waiter，再通知仍存活的实例回登录页。
             analytics.loginError(Analytics.LoginMethod.OAUTH, throwable);
             OutWakeActivity host = takeLoginWaiter();
             if (host == null) return;
@@ -342,7 +351,7 @@ public class OutWakeActivity extends BaseActivity<ActivityOutWakeBinding> {
         });
     }
 
-    /** 换 token 回来时结算：清 in-flight 标记，返回仍活着的等待实例（可能已换成重建后的那个）。 */
+    /** 登录回调终局（token 失败 / 落库完成）时结算：清 in-flight 标记，返回仍存活的等待实例。 */
     private static OutWakeActivity takeLoginWaiter() {
         sLoginInFlight = false;
         OutWakeActivity host = sLoginWaiter != null ? sLoginWaiter.get() : null;
@@ -351,26 +360,25 @@ public class OutWakeActivity extends BaseActivity<ActivityOutWakeBinding> {
         return host;
     }
 
-    private void handleLoginResult(PixivOAuthResult result) {
-        if (result instanceof PixivOAuthResult.Failure) {
-            PixivOAuthResult.Failure failure = (PixivOAuthResult.Failure) result;
-            Common.showLog("OAuth login failed: " + failure.getMessage());
-            Common.showToast(loginFailureHint(failure));
-            backToLoginScreen();
-            return;
-        }
+    private void handleLoginFailure(PixivOAuthResult.Failure failure) {
+        Common.showLog("OAuth login failed: " + failure.getMessage());
+        Common.showToast(loginFailureHint(failure));
+        backToLoginScreen();
+    }
 
-        PixivOAuthResult.Success success = (PixivOAuthResult.Success) result;
-        AccountResponse userModel = Shaft.sGson.fromJson(success.getRawBody(), AccountResponse.class);
+    private void onLoginPersisted(AccountResponse userModel) {
         Common.showToast("登录成功");
-        Local.persistLoggedInUser(userModel);
-
         // 云端设置同步完成后继续原有的 R18 检查流程。
         ceui.pixiv.ui.settings.MoonSync.syncFromCloudOnLogin(
                 mActivity,
                 userModel.getUser().getId(),
                 () -> continueAfterMoonSync(userModel)
         );
+    }
+
+    private void onLoginPersistFailed() {
+        Common.showToast("登录失败");
+        backToLoginScreen();
     }
 
     private String loginFailureHint(PixivOAuthResult.Failure failure) {

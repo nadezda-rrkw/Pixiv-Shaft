@@ -461,6 +461,7 @@ public class FragmentSettingsData extends SettingsPageFragment<FragmentSettingsD
         if (getActivity() == null || getActivity().isFinishing() || getActivity().isDestroyed()) {
             return;
         }
+        final android.content.Context appContext = requireContext().getApplicationContext();
         new WitDialog.MessageDialogBuilder(getActivity())
                 .setTitle(R.string.restore_found_account_title)
                 .setMessage(R.string.restore_found_account_message)
@@ -475,8 +476,8 @@ public class FragmentSettingsData extends SettingsPageFragment<FragmentSettingsD
                     public void onClick(WitDialog dialog, int index) {
                         dialog.dismiss();
                         target.getUser().set_login(true);
-                        Local.saveUser(target);
-                        Common.restart();
+                        Local.saveUserAsync(target, Common::restart, throwable ->
+                                Common.showToast(appContext.getString(R.string.restore_failed)));
                     }
                 })
                 .create()

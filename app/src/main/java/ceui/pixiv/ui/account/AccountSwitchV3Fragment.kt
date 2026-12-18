@@ -17,6 +17,7 @@ import ceui.lisa.R
 import ceui.lisa.activities.Shaft
 import ceui.lisa.activities.TemplateActivity
 import ceui.lisa.database.AppDatabase
+import ceui.lisa.core.JavaAsync
 import ceui.lisa.databinding.FragmentAccountSwitchV3Binding
 import ceui.lisa.databinding.ItemAccountSwitchRowV3Binding
 import ceui.lisa.fragments.SettingsCatalog
@@ -51,6 +52,7 @@ import ceui.pixiv.session.WebSessionManager
 import ceui.pixiv.witstudio.theme.WitRowStyle
 import ceui.pixiv.ui.navigation.TemplateRoute
 import kotlinx.coroutines.Job
+import timber.log.Timber
 
 /**
  * 账号管理（V3 / MD3-Expressive），替代 legacy `ceui.lisa.fragments.FragmentLocalUsers`。
@@ -506,14 +508,33 @@ class AccountSwitchV3Fragment : Fragment(R.layout.fragment_account_switch_v3) {
      * 整个 app 的很多单例（token / cookie / 首页数据）都是按登录用户初始化的，不重启换不干净。
      */
     private fun switchTo(account: LocalAccount) {
+        if (!SessionManager.tryStartAccountSwitch()) return
         // 切换已有本地账号不属于「通过邀请码登录/注册」，清掉未消费的邀请码避免误绑到目标账号。
         PendingLoginInviteStore.clearPersisted()
-        Local.saveUser(account.model)
+        val host = requireActivity()
+        val failureText = host.applicationContext.getString(R.string.refresh_token_persist_error_toast)
         Common.showToast(
             getString(R.string.account_switch_switching, account.user.name.orEmpty())
         )
-        Common.restart()
-        requireActivity().finish()
+        JavaAsync.appScope.launch {
+            var switched = false
+            try {
+                withContext(Dispatchers.IO) { Local.saveUser(account.model) }
+                switched = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Timber.e(e, "switch account persistence failed")
+            } finally {
+                SessionManager.endAccountSwitch()
+            }
+            if (switched) {
+                Common.restart()
+                host.finish()
+            } else {
+                Common.showToast(failureText)
+            }
+        }
     }
 
     /**
