@@ -198,8 +198,10 @@ class SlideshowFragment : Fragment(R.layout.fragment_slideshow) {
             val task = (source as? PageImageSource.Remote)?.task ?: return@launch
             // 上一次失败的任务在(重新)展示时重来一次，对齐旧 TaskPool「取到 errored 即重下」，避免卡在黑屏。
             if (task.state.value is ImageLoadState.Error) task.retry()
-            val cached = task.currentFile
-            if (cached != null && cached.exists()) {
+            // 已下好则秒显(共享/缓存命中)；Success 也先复核文件仍在，被清掉会让任务重下而不是拿着陈旧文件停留黑屏。
+            val cached = task.currentUsableFile()
+            if (myEpoch != loadEpoch) return@launch
+            if (cached != null) {
                 if (initial) displayFirstImage(cached) else performTransition(cached)
                 return@launch
             }
@@ -210,13 +212,16 @@ class SlideshowFragment : Fragment(R.layout.fragment_slideshow) {
             pendingLoad?.dispose()
             pendingLoad = task.observeState(viewLifecycleOwner) { state ->
                 if (myEpoch != loadEpoch) return@observeState
-                val file = (state as? ImageLoadState.Success)?.file ?: return@observeState
-                if (!file.exists()) return@observeState
+                val success = state as? ImageLoadState.Success ?: return@observeState
                 if (!isAdded || view == null) return@observeState
-                // One-shot: bump the epoch so any duplicate emit (shouldn't happen but be safe) is
-                // ignored.
-                loadEpoch += 1
-                if (initial) displayFirstImage(file) else performTransition(file)
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val file = task.verifySuccessForDisplay(success) ?: return@launch
+                    if (myEpoch != loadEpoch || !isAdded || view == null) return@launch
+                    // One-shot: bump the epoch so any duplicate emit (shouldn't happen but be safe) is
+                    // ignored.
+                    loadEpoch += 1
+                    if (initial) displayFirstImage(file) else performTransition(file)
+                }
             }
         }
     }

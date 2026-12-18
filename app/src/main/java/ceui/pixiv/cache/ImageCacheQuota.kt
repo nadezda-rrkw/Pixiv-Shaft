@@ -13,7 +13,7 @@ import kotlin.math.roundToInt
  *
  * 2. 没有「不限」档。自动快照的目录只放快照，放开上限无非是多占盘；而 Glide 的
  *    image_manager_disk_cache 同时是「已缓存原图」的落点（详情页原图回填、
- *    ImageTaskRegistry.peekFile 的占位链都吃它），不设上限等于放任它无限膨胀。
+ *    ImageLoaderV3.probeFile 的占位链都吃它），不设上限等于放任它无限膨胀。
  *
  * 3. 它是「预期」而不是「硬上限」。Glide 没有运行时改 maxSize 的公开 API，这个值只在
  *    Glide 初始化时读一次，改完必须重启 App；而且重启后要等第一次成功写缓存

@@ -181,6 +181,60 @@ class PageImageSourceResolverTest {
     }
 
     @Test
+    fun `resolveCheap hits in-memory shared task without disk probe`() {
+        val url = networkUrl("cheap-task")
+        val file = tempImageFile("cheap-task")
+        try {
+            putCachedTask(url, file)
+
+            val local = PageImageSourceResolver.resolveCheap(url)
+
+            assertEquals(PageImageSource.Origin.Cached, local?.origin)
+            assertEquals(file, local?.file)
+        } finally {
+            ImageTaskRegistry.remove(url)
+        }
+    }
+
+    @Test
+    fun `stale cached task file resolves as remote and invalidates stale success`() = runTest {
+        val url = networkUrl("stale-cached")
+        val file = tempImageFile("stale-cached")
+        putCachedTask(url, file)
+        assertTrue(file.delete())
+        try {
+            val source = PageImageSourceResolver.resolve(app, illust, 0, url)
+
+            assertTrue("已删除的 Success 文件不能再当本地缓存命中", source is PageImageSource.Remote)
+            val task = (source as PageImageSource.Remote).task
+            assertTrue(
+                "stale Success 任务应已失效，等待重新下载",
+                task.state.value !is ImageLoadState.Success,
+            )
+        } finally {
+            ImageTaskRegistry.remove(url)
+        }
+    }
+
+    @Test
+    fun `stale cached task file falls back to download record`() = runTest {
+        val url = networkUrl("stale-downloaded")
+        val file = tempImageFile("stale-downloaded")
+        putCachedTask(url, file)
+        assertTrue(file.delete())
+        val uri = ReadablePageFiles.readable()
+        insertRow(filePath = uri.toString(), page = 0)
+        try {
+            val local = PageImageSourceResolver.resolve(app, illust, 0, url) as? PageImageSource.Local
+
+            assertEquals(PageImageSource.Origin.Downloaded, local?.origin)
+            assertEquals(uri, local?.uri)
+        } finally {
+            ImageTaskRegistry.remove(url)
+        }
+    }
+
+    @Test
     fun `awaitFile returns the local file without copying`() = runTest {
         val file = tempImageFile("await-direct")
         val source = PageImageSource.Local(Uri.fromFile(file), file, PageImageSource.Origin.LocalUrl)
@@ -218,7 +272,7 @@ class PageImageSourceResolverTest {
         )
     }
 
-    /** 真任务、假抓取：跑完就是 Success，于是 [ImageLoaderV3.peekFile] 真的命中。 */
+    /** 真任务、假抓取：跑完就是 Success，于是共享任务缓存命中。 */
     @Suppress("UNCHECKED_CAST")
     private fun putCachedTask(url: String, file: File) {
         val task = ImageLoadTask(
@@ -228,8 +282,10 @@ class PageImageSourceResolverTest {
                 override suspend fun fetch(url: String, onProgress: (Int) -> Unit): File = file
             },
             elapsedRealtime = { 0L },
+            ioDispatcher = Dispatchers.Unconfined,
         )
         task.start()
+        assertEquals(ImageLoadState.Success(file), task.state.value)
         val taskMap = ReflectionHelpers.getField<MutableMap<String, ImageLoadTask>>(
             ImageTaskRegistry, "taskMap",
         )

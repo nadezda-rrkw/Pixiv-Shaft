@@ -1,6 +1,7 @@
 package ceui.pixiv.cache
 
 import android.content.Context
+import androidx.annotation.WorkerThread
 import ceui.lisa.activities.Shaft
 import ceui.lisa.file.LegacyFile
 import ceui.pixiv.download.StageStore
@@ -32,12 +33,15 @@ object OriginalImageCacheManager {
      * 查询指定原图 URL 是否已缓存在本地。若命中则更新访问时间（LRU）并返回文件。
      */
     @JvmStatic
+    @WorkerThread
     fun find(context: Context, url: String): File? = find(getCacheDir(context), url)
 
     /**
      * 文件名由 [commit] 按 `key.ext` 确定性生成，只需 stat 这一个路径。
-     * [ceui.pixiv.imageloader.ImageTaskRegistry.obtain] 在主线程上调用本函数，不得在这里列目录。
+     * 命中会更新 LRU 时间，只能在 IO 线程调用；主线程的缓存探测走 suspend 的
+     * [ceui.pixiv.imageloader.ImageLoaderV3.probeFile]。
      */
+    @WorkerThread
     internal fun find(cacheDir: File, url: String): File? {
         val file = cacheFileFor(cacheDir, url)
         if (!file.isFile || file.length() <= 0) return null
@@ -177,6 +181,7 @@ object OriginalImageCacheManager {
         val stagingDir = getStagingDir(context)
         cacheDir.listFiles()?.forEach { runCatching { it.delete() } }
         stagingDir.listFiles()?.forEach { runCatching { it.delete() } }
+        ceui.pixiv.imageloader.ImageTaskRegistry.invalidateCachedOriginalFiles()
         Timber.d("[OriginalCache] clearAll finished")
     }
 

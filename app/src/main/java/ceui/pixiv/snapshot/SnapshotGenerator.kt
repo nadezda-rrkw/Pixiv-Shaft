@@ -192,7 +192,7 @@ object SnapshotGenerator {
             val pages = (0 until pageCount).map { i ->
                 val originalUrl = bean.snapshotOriginalPageUrl(i)
                 val cachedOriginal = if (preferCachedOriginal && !includeOriginal && originalUrl != null &&
-                    ImageLoaderV3.peekFile(originalUrl, isOriginal = true) != null
+                    ImageLoaderV3.probeFileBlocking(originalUrl, isOriginal = true) != null
                 ) originalUrl else null
                 val url = cachedOriginal ?: bean.snapshotPageUrl(i, includeOriginal)
                     ?: throw SnapshotException(

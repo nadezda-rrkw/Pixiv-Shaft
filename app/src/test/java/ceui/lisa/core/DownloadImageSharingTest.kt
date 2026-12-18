@@ -58,7 +58,7 @@ class DownloadImageSharingTest {
                     onProgress(42)
                     return result.await()
                 }
-            }, { 0L })
+            }, { 0L }, ioDispatcher = Dispatchers.Unconfined)
         image.start()
         runCurrent()
 
@@ -96,7 +96,7 @@ class DownloadImageSharingTest {
                     onProgress(31)
                     return result.await()
                 }
-            }, { 0L })
+            }, { 0L }, ioDispatcher = Dispatchers.Unconfined)
         image.start()
         runCurrent()
         val joined = CountDownLatch(1)
@@ -126,7 +126,7 @@ class DownloadImageSharingTest {
                     onProgress(11)
                     return result.await()
                 }
-            }, { 0L })
+            }, { 0L }, ioDispatcher = Dispatchers.Unconfined)
         image.start()
         runCurrent()
         val joined = CountDownLatch(1)
@@ -158,7 +158,7 @@ class DownloadImageSharingTest {
         val image = ImageLoadTask(ImageRequest("https://example.test/evicted.jpg"), this,
             object : ImageFetcher {
                 override suspend fun fetch(url: String, onProgress: (Int) -> Unit): File = result.await()
-            }, { 0L })
+            }, { 0L }, ioDispatcher = Dispatchers.Unconfined)
         val waiterScheduler = TestCoroutineScheduler()
         val waiterScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(waiterScheduler))
         try {

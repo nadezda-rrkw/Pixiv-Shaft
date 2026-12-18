@@ -26,6 +26,8 @@ import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.bumptech.glide.load.resource.bitmap.Downsampler
 import com.bumptech.glide.request.Request
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -43,6 +45,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
@@ -203,6 +206,60 @@ class IllustAdapterDownsampleTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `overlay bounds are applied before detail request so actual panorama uses panorama override width`() {
+        // Bean 宽高是普通竖图；真实文件是超宽全景条，只有 bounds 解码能改判全景。
+        val misleading = Illust(id = 3346L, type = "illust", page_count = 1, width = 600, height = 800)
+        val adapter = createAdapter(misleading)
+        val holder = bindPage(adapter)
+        val container = host.findViewById<ViewGroup>(android.R.id.content)
+        container.addView(holder.baseBind.root)
+        holder.baseBind.root.measure(
+            View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1680, View.MeasureSpec.EXACTLY),
+        )
+        holder.baseBind.root.layout(0, 0, 1080, 1680)
+        val file = File(host.cacheDir, "panorama-bounds-test.png")
+        val bitmap = Bitmap.createBitmap(1200, 12, Bitmap.Config.ARGB_8888)
+        try {
+            FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        } finally {
+            bitmap.recycle()
+        }
+        val guardUrl = "https://img.test/panorama-original.png"
+        holder.baseBind.illust.setTag(R.id.tag_image_url, guardUrl)
+        try {
+            ReflectionHelpers.callInstanceMethod<Void>(
+                adapter,
+                "renderOverlay",
+                ReflectionHelpers.ClassParameter.from(ViewHolder::class.java, holder),
+                ReflectionHelpers.ClassParameter.from(File::class.java, file),
+                ReflectionHelpers.ClassParameter.from(String::class.java, guardUrl),
+                ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 0),
+                ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType, false),
+            )
+            await {
+                ReflectionHelpers.getField<Set<Int>>(adapter, "panoramaPages").contains(0) &&
+                    holder.baseBind.illustHd.getTag(
+                        com.bumptech.glide.R.id.glide_custom_view_target_tag,
+                    ) is Request
+            }
+            val request = holder.baseBind.illustHd.getTag(
+                com.bumptech.glide.R.id.glide_custom_view_target_tag,
+            ) as Request
+            assertEquals(8192, ReflectionHelpers.getField<Int>(request, "overrideWidth"))
+            assertEquals(
+                ReflectionHelpers.getField<Int>(adapter, "panoramaBoxHeight"),
+                ReflectionHelpers.getField<Int>(request, "overrideHeight"),
+            )
+        } finally {
+            holder.baseBind.illustHd.setTag(com.bumptech.glide.R.id.glide_custom_view_target_tag, null)
+            container.removeView(holder.baseBind.root)
+            file.delete()
+        }
+    }
+
+    @Test
     fun `rememberDecodedRatio reloads non-original panorama but skips redundant reload in original mode`() {
         val viewFragment = ViewBackedFragment()
         host.supportFragmentManager.beginTransaction().add(android.R.id.content, viewFragment).commitNow()
@@ -298,5 +355,14 @@ class IllustAdapterDownsampleTest {
         holder.baseBind.illust.setTag(R.id.tag_image_url, "preview-$page")
         holder.baseBind.reload.visibility = View.GONE
         return holder
+    }
+
+    private fun await(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 3_000_000_000L
+        while (!condition() && System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idleFor(16, TimeUnit.MILLISECONDS)
+            Thread.sleep(5)
+        }
+        assertTrue("condition did not settle in time", condition())
     }
 }

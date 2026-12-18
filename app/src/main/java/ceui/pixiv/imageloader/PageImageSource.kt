@@ -64,7 +64,7 @@ sealed interface PageImageSource {
         /** 下载库里有这一页的记录，见 [ceui.pixiv.download.DownloadedPageIndex]。 */
         Downloaded,
 
-        /** 查看器任务表里已经下好，见 [ImageLoaderV3.peekFile]。 */
+        /** 查看器任务表里已经下好，见 [ImageLoaderV3.probeFile]。 */
         Cached,
     }
 }

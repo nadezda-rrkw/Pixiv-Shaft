@@ -574,7 +574,7 @@ internal class ArtworkTabletStage(
             holder.localLookup = fragment.viewLifecycleOwner.lifecycleScope.launch {
                 val downloaded = DownloadedPageIndex.pageForDisplay(ctx, illust, pageIndex)
                 val cached = IllustDownload.getUrl(illust, pageIndex)?.let {
-                    ImageLoaderV3.peekFile(it, isOriginal = true)
+                    ImageLoaderV3.probeFile(it, isOriginal = true)
                 }
                 val requestManager = requests.value
                 val networkModel = pageUrl(illust, pageIndex)

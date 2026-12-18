@@ -41,6 +41,15 @@ class ResumableOkHttpFetcher(
 
         override suspend fun fetchWithProgress(url: String, onProgress: (ImageFetcher.Progress) -> Unit): File =
             defaultInstance.fetchWithProgress(url, onProgress)
+
+        override suspend fun peekCached(url: String): File? = defaultInstance.peekCached(url)
+    }
+
+    override suspend fun peekCached(url: String): File? = try {
+        OriginalImageCacheManager.find(cacheDirProvider(), url)
+    } catch (e: Exception) {
+        Timber.w(e, "[ResumableFetcher] cache probe failed url=${url.substringAfterLast('/')}")
+        null
     }
 
     override suspend fun fetch(url: String, onProgress: (Int) -> Unit): File =

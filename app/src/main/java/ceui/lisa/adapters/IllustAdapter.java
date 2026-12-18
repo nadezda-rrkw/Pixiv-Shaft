@@ -17,6 +17,7 @@ import android.widget.ImageView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.WorkerThread;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
 import androidx.lifecycle.Lifecycle;
@@ -141,11 +142,13 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
     private final Map<Integer, Float> pageRatio = new ConcurrentHashMap<>();
 
     /**
-     * 已用原图真尺寸校准过展示盒的页码。原图落盘后尺寸不变,故每页只需在 {@link #renderOverlay} 里
-     * 「只读宽高」一次;{@code stateObserver} 的 sticky LiveData 会在每次 rebind 重投 Success → renderOverlay
-     * 反复触发,若不去重就是每次回绑都在主线程重读一遍文件头。{@link #release()} 时清空。
+     * 原图 bounds 解码结果（按文件路径，主线程访问）。原图落盘后尺寸不变，同一文件只读一次；
+     * 渲染请求在发起 Glide 前先等它应用，避免按旧 pageRatio/非全景配置起请求后再改判。
      */
-    private final Set<Integer> overlaySizedPages = ConcurrentHashMap.newKeySet();
+    private final Map<String, int[]> overlayBoundsCache = new HashMap<>();
+    private final Map<String, List<BoundsRenderRequest>> pendingBoundsRenders = new HashMap<>();
+    private final Set<String> decodingBoundsPaths = new HashSet<>();
+    private static final int[] EMPTY_OVERLAY_BOUNDS = new int[0];
 
     /**
      * 已成功显示过一次底图的页码,用于区分「首次显示 / 回收重绑」(#963):首显带 crossFade 淡入,
@@ -351,9 +354,24 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
         String largeUrl = IllustDownload.getUrl(allIllust, position, Params.IMAGE_RESOLUTION_LARGE);
         if (originalUrl == null || originalUrl.equals(largeUrl)) return;
         if (largeUrl == null || !largeUrl.equals(binding.illust.getTag(R.id.tag_image_url))) return;
-        File file = ImageLoaderV3.peekFile(originalUrl, true);
-        if (file == null) return;
-        renderCachedOriginalOverlay(new ViewHolder<>(binding), file, largeUrl, position, null);
+        final String requestedOriginalUrl = originalUrl;
+        final String guardUrl = largeUrl;
+        LOCAL_SCAN_EXECUTOR.execute(() -> {
+            if (released) return;
+            File file = ImageLoaderV3.probeFileBlocking(requestedOriginalUrl, true);
+            if (file == null) return;
+            mainHandler.post(() -> {
+                if (released || snapshotId != null || cachedOriginalShownPages.contains(position)) return;
+                if (boundBindings.get(position) != binding) return;
+                if (Shaft.sSettings.isShowOriginalPreviewImage() || isForceOriginal) return;
+                if (!guardUrl.equals(binding.illust.getTag(R.id.tag_image_url))) return;
+                if (binding.illustHd.getVisibility() == View.VISIBLE && binding.illustHd.getDrawable() != null) {
+                    cachedOriginalShownPages.add(position);
+                    return;
+                }
+                renderCachedOriginalOverlay(new ViewHolder<>(binding), file, guardUrl, position, null);
+            });
+        });
     }
 
     /**
@@ -384,7 +402,9 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
             }
         }
         pageRatio.clear();
-        overlaySizedPages.clear();
+        overlayBoundsCache.clear();
+        pendingBoundsRenders.clear();
+        decodingBoundsPaths.clear();
         shownPages.clear();
         boundBindings.clear();
         boundLocalPageUris.clear();
@@ -896,7 +916,9 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
     /**
      * 只读文件头拿宽高、不分配像素({@link BitmapFactory.Options#inJustDecodeBounds}=true,几乎零开销)。
      * 返回 {@code {width, height}};读不出(文件缺失 / 非图 / 已损坏)返回 null。
+     * 有磁盘 IO，只在工作线程调用。
      */
+    @WorkerThread
     @Nullable
     private static int[] readImageBounds(@Nullable File file) {
         if (file == null || !file.exists()) {
@@ -911,6 +933,89 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
         return new int[]{options.outWidth, options.outHeight};
     }
 
+    private static final class BoundsRenderRequest {
+        final ViewHolder<RecyIllustDetailBinding> holder;
+        final int position;
+        final String guardUrl;
+        Runnable start;
+
+        BoundsRenderRequest(ViewHolder<RecyIllustDetailBinding> holder, int position,
+                            String guardUrl, Runnable start) {
+            this.holder = holder;
+            this.position = position;
+            this.guardUrl = guardUrl;
+            this.start = start;
+        }
+    }
+
+    /**
+     * 发起 Glide 请求前的前置：原图 bounds 在工作线程读文件头，主线程应用（ratio / 全景判定）后再执行
+     * [start]。同一文件的 bounds 结果缓存；等待期间被换绑/换 tag 的旧请求跳过，新 binding 自带请求。
+     */
+    private void runAfterOverlayBounds(@NonNull ViewHolder<RecyIllustDetailBinding> holder,
+                                       @NonNull File file, @NonNull String guardUrl, int position,
+                                       @NonNull Runnable start) {
+        String path = file.getAbsolutePath();
+        int[] cached = overlayBoundsCache.get(path);
+        if (cached != null) {
+            if (applyOverlayBounds(holder, position, guardUrl, cached)) {
+                start.run();
+            }
+            return;
+        }
+        List<BoundsRenderRequest> pending = pendingBoundsRenders.get(path);
+        if (pending == null) {
+            pending = new ArrayList<>();
+            pendingBoundsRenders.put(path, pending);
+        }
+        BoundsRenderRequest request = null;
+        for (BoundsRenderRequest candidate : pending) {
+            if (candidate.position == position
+                    && candidate.holder.baseBind == holder.baseBind
+                    && candidate.guardUrl.equals(guardUrl)) {
+                request = candidate;
+                break;
+            }
+        }
+        if (request != null) {
+            request.start = start;
+        } else {
+            pending.add(new BoundsRenderRequest(holder, position, guardUrl, start));
+        }
+        if (!decodingBoundsPaths.add(path)) return;
+        LOCAL_SCAN_EXECUTOR.execute(() -> {
+            int[] bounds = released ? null : readImageBounds(file);
+            mainHandler.post(() -> {
+                decodingBoundsPaths.remove(path);
+                if (released) return;
+                int[] stored = bounds != null ? bounds : EMPTY_OVERLAY_BOUNDS;
+                overlayBoundsCache.put(path, stored);
+                List<BoundsRenderRequest> requests = pendingBoundsRenders.remove(path);
+                if (requests == null) return;
+                for (BoundsRenderRequest candidate : requests) {
+                    if (boundBindings.get(candidate.position) != candidate.holder.baseBind) continue;
+                    if (!candidate.guardUrl.equals(candidate.holder.baseBind.illust.getTag(R.id.tag_image_url))) continue;
+                    if (stored.length == 2) {
+                        applyPixelSize(candidate.holder, candidate.position, stored[0], stored[1]);
+                    }
+                    candidate.start.run();
+                }
+            });
+        });
+    }
+
+    /** 应用已解出的 bounds；holder 已释放/换绑换页则返回 false，不启动该次渲染。 */
+    private boolean applyOverlayBounds(@NonNull ViewHolder<RecyIllustDetailBinding> holder,
+                                       int position, @NonNull String guardUrl, @Nullable int[] bounds) {
+        if (released) return false;
+        if (boundBindings.get(position) != holder.baseBind) return false;
+        if (!guardUrl.equals(holder.baseBind.illust.getTag(R.id.tag_image_url))) return false;
+        if (bounds != null && bounds.length == 2) {
+            applyPixelSize(holder, position, bounds[0], bounds[1]);
+        }
+        return true;
+    }
+
     /**
      * 详情页取图分流。**有意不走 PageImageSourceResolver** —— 这里的判定与那套四规则等价，而重写它要动
      * 回收池、#912 观察者解绑、多 P 省流量策略与 boundLocalPageUris 那套「记录真正用于取图的来源」的
@@ -918,7 +1023,7 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
      *
      * <ul>
      *   <li>{@code localPageUris} 命中 ＝ 规则 3（批量形状：scanLocalDownloads 一次 IN 查询覆盖全作品）</li>
-     *   <li>{@code loadFromNetwork} 里 {@code peekFile(originalUrl)} 的 bonus 覆盖 ＝ 规则 2</li>
+     *   <li>{@code loadFromNetwork} 里 {@code probeFile(originalUrl)} 的 bonus 覆盖 ＝ 规则 2</li>
      *   <li>快照模式由宿主 {@code putLocalPageUri} 预置的本地页 ＝ 规则 1</li>
      *   <li>其余 {@code obtain} ＝ 规则 4</li>
      * </ul>
@@ -1012,10 +1117,6 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
         boolean loadOriginal = wantsOriginal(position);
         final String largeUrl = IllustDownload.getUrl(allIllust, position, Params.IMAGE_RESOLUTION_LARGE);
         final String originalUrl = IllustDownload.getUrl(allIllust, position, Params.IMAGE_RESOLUTION_ORIGINAL);
-        // 关闭原图预览时仍优先解码现成的原图，只有本地解码失败才加载 LARGE。
-        final File cachedOriginalFile = (!loadOriginal && snapshotId == null && originalUrl != null)
-                ? ImageLoaderV3.peekFile(originalUrl, true)
-                : null;
         final String targetUrl = loadOriginal ? originalUrl : largeUrl;
 
         // tag = 本次 bind 想显示的「最终」url;所有回调据此判 stale,复用时旧回调自动变 no-op(#912)。
@@ -1044,8 +1145,24 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
         if (!loadOriginal) {
             Runnable loadLarge = () -> renderBase(holder, position, changeSize,
                     new GlideUrlChild(largeUrl), targetUrl, /*isFinal=*/true);
-            if (cachedOriginalFile != null) {
-                renderCachedOriginalOverlay(holder, cachedOriginalFile, targetUrl, position, loadLarge);
+            // 关闭原图预览时仍优先解码现成的原图，只有本地解码失败才加载 LARGE；磁盘探测放工作线程。
+            if (snapshotId == null && originalUrl != null) {
+                final String requestedOriginalUrl = originalUrl;
+                final String guardUrl = targetUrl;
+                LOCAL_SCAN_EXECUTOR.execute(() -> {
+                    if (released) return;
+                    File cachedOriginalFile = ImageLoaderV3.probeFileBlocking(requestedOriginalUrl, true);
+                    mainHandler.post(() -> {
+                        if (released) return;
+                        if (boundBindings.get(position) != holder.baseBind) return;
+                        if (!guardUrl.equals(holder.baseBind.illust.getTag(R.id.tag_image_url))) return;
+                        if (cachedOriginalFile != null) {
+                            renderCachedOriginalOverlay(holder, cachedOriginalFile, guardUrl, position, loadLarge);
+                        } else {
+                            loadLarge.run();
+                        }
+                    });
+                });
             } else {
                 loadLarge.run();
             }
@@ -1073,11 +1190,8 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
         if (task.getState().getValue() instanceof ImageLoadState.Error) {
             task.retry();
         }
-        // 仅当本次经历了真实网络加载等待或用户主动点击「加载原图」，原图上屏时才给温润收尾触感。
-        final boolean[] waitedForOriginal = new boolean[]{
-                isForceOriginal || (!(task.getState().getValue() instanceof ImageLoadState.Success)
-                        && ImageLoaderV3.peekFile(targetUrl, true) == null)
-        };
+        // 仅当本次经历了真实加载等待或用户主动点击「加载原图」，原图上屏时才给温润收尾触感。
+        final boolean[] waitedForOriginal = new boolean[]{ isForceOriginal };
         Timber.d("[IllustAdapter] loadIllust original pos=%d, state=%s, url=%s",
                 position, task.getState().getValue(), shortUrl);
 
@@ -1256,23 +1370,25 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
      * 原图 → 顶层 {@code illust_hd},就绪后设为可见 + crossfade 淡入,盖住底层 large。底层 large 全程不被清、
      * 不共享/回收 bitmap → 大图换原图零闪烁。尺寸随底层 illust(布局四边对齐)。原图失败则保留底层 large、亮重载。
      */
-    private void renderOverlay(ViewHolder<RecyIllustDetailBinding> holder, File file, String guardUrl, int position, boolean playOriginalHaptic) {
+    private void renderOverlay(final ViewHolder<RecyIllustDetailBinding> holder, final File file,
+                               final String guardUrl, final int position, final boolean playOriginalHaptic) {
         // 仅对首图(pos 0,点进去最常打开的那张)且「详情展示原图」设置开启时,把原图预热进 Glide 内存缓存,
         // 让二级大图页 C 首次打开秒开不黑屏。只挂 pos 0 是为避免翻多图时每页都多解一遍原图的性能开销。
         if (position == 0 && Shaft.sSettings.isShowOriginalPreviewImage()) {
             ZoomImagePreloader.warm(mContext, file);
         }
+        // 首次为该页读图头拿原图真尺寸(后台线程,不阻塞主线程),回主线程先校准展示盒 ratio / 全景判定,
+        // 再配置并发起 Glide 请求；保证解码配置与当前判定一致。
+        runAfterOverlayBounds(holder, file, guardUrl, position,
+                () -> startOverlayRender(holder, file, guardUrl, position, playOriginalHaptic));
+    }
+
+    private void startOverlayRender(final ViewHolder<RecyIllustDetailBinding> holder, final File file,
+                                    final String guardUrl, final int position, final boolean playOriginalHaptic) {
+        if (released) return;
+        if (boundBindings.get(position) != holder.baseBind) return;
+        if (!guardUrl.equals(holder.baseBind.illust.getTag(R.id.tag_image_url))) return;
         String shortUrl = guardUrl.substring(guardUrl.lastIndexOf('/') + 1);
-        // 真正贴图前:首次为该页拿原图真尺寸(bounds-only 解码,不分配像素、只读文件头,几乎零开销),
-        // 先把展示盒 ratio 同步到原图真比(比 metadata / 网页 ajax 更准;setHeightRatio 内部判等,未变不 relayout),
-        // 再淡入原图 → 顶层 illust_hd 与底层 illust 同盒同比,crossfade 盖上时零 letterbox、零跳。
-        // 原图落盘后尺寸不变 → 每页只读一次,避免 sticky LiveData 每次 rebind 都在主线程重读文件头。
-        if (overlaySizedPages.add(position)) {
-            int[] bounds = readImageBounds(file);
-            if (bounds != null) {
-                applyPixelSize(holder, position, bounds[0], bounds[1]);
-            }
-        }
         // 关键:若尚未显示原图，先置 INVISIBLE(不是 GONE)。GONE 视图不参与 measure/layout,尺寸为 0,Glide 的 ViewTarget
         // 拿不到尺寸会一直等、onResourceReady 永不触发;INVISIBLE 照常布局(拿得到 illust 的尺寸)、只是不绘制,
         // 底层 large 依旧透出来。就绪后再置 VISIBLE 淡入盖上。若原图已在显示，严禁先置 INVISIBLE 露底闪烁，且不再重播 crossFade。
@@ -1349,25 +1465,29 @@ public class IllustAdapter extends AbstractIllustAdapter<ViewHolder<RecyIllustDe
      * 详情页关闭原图预览时，已有原图仍可直接解码。首次绑定只在失败后才加载 LARGE；
      * 从大图返回补上的原图解码失败时保留已加载的底图。
      */
-    private void renderCachedOriginalOverlay(ViewHolder<RecyIllustDetailBinding> holder, File file,
-                                            String guardUrl, int position, @Nullable Runnable onFailure) {
+    private void renderCachedOriginalOverlay(final ViewHolder<RecyIllustDetailBinding> holder, final File file,
+                                             final String guardUrl, final int position,
+                                             @Nullable final Runnable onFailure) {
         // 防御：快照模式 / 已开启原图模式时本 bonus 路径完全不跑。
         if (released || snapshotId != null) return;
         // 全景页本就走原图路径,bonus 覆盖只会重复解一次大位图。
         if (wantsOriginal(position)) return;
-        // 首次为该页拿原图真尺寸，校准展示盒；与 renderOverlay 同一套去重。
-        if (overlaySizedPages.add(position)) {
-            int[] bounds = readImageBounds(file);
-            if (bounds != null) {
-                applyPixelSize(holder, position, bounds[0], bounds[1]);
-            }
-        }
+        // 首次为该页拿原图真尺寸，校准展示盒；同样先应用 bounds 再配置/发起 Glide 请求。
+        runAfterOverlayBounds(holder, file, guardUrl, position,
+                () -> startCachedOriginalOverlay(holder, file, guardUrl, position, onFailure));
+    }
+
+    private void startCachedOriginalOverlay(final ViewHolder<RecyIllustDetailBinding> holder, final File file,
+                                            final String guardUrl, final int position, @Nullable final Runnable onFailure) {
+        if (released || snapshotId != null) return;
+        if (boundBindings.get(position) != holder.baseBind) return;
+        if (!guardUrl.equals(holder.baseBind.illust.getTag(R.id.tag_image_url))) return;
         boolean alreadyShowing = holder.baseBind.illustHd.getVisibility() == View.VISIBLE && holder.baseBind.illustHd.getDrawable() != null;
         if (!alreadyShowing) {
             holder.baseBind.illustHd.setVisibility(View.INVISIBLE);
         }
         RequestManager requestManager = mFragment != null ? Glide.with(mFragment) : Glide.with(mContext);
-        // 上面的校准可能刚把这一页改判成全景(bean 宽高不准),解码尺寸按当下的判定走。
+        // bounds 已先应用，可能刚把这一页改判成全景(bean 宽高不准)，解码尺寸按当下的判定走。
         RequestBuilder<Bitmap> cachedReq = configureDetailRequest(
                 requestManager.asBitmap().load(file),
                 position,

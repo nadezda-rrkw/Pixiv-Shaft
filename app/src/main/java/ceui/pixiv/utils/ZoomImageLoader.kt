@@ -86,7 +86,6 @@ object ZoomImagePreloader {
 
     @JvmStatic
     fun warm(context: Context, file: File) {
-        if (!file.exists() || file.length() <= 0) return
         warmModel(context, file, file.name)
     }
 

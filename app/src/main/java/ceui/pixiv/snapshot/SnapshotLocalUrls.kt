@@ -21,10 +21,12 @@ fun snapshotLocalUrl(snapshotId: String, rel: String): String =
  *
  * 走 [safeResolve] 而不是直接拼路径：snapshotId / rel 来自 URL，必须挡住 `../` 逃逸。
  */
-internal fun snapshotAssetFile(snapshotId: String, rel: String): File? =
+internal fun snapshotAssetPath(snapshotId: String, rel: String): File? =
     runCatching { safeResolve(SnapshotRepository.root(Shaft.getContext()), "$snapshotId/$rel") }
         .getOrNull()
-        ?.takeIf { it.isFile }
+
+internal fun snapshotAssetFile(snapshotId: String, rel: String): File? =
+    snapshotAssetPath(snapshotId, rel)?.takeIf { it.isFile }
 
 /** 解析 `shaftsnap://<snapshotId>/<rel>`，非快照 URL 返回 null。 */
 fun parseSnapshotLocalUrl(url: String): Pair<String, String>? {

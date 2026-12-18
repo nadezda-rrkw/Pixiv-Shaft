@@ -155,8 +155,6 @@ class ComicPagerAdapter(
         private fun observeTask(page: ComicReaderV3ViewModel.ComicPage, task: ImageLoadTask) {
             // 上一次失败的任务在(重新)绑定时重来一次，对齐旧 TaskPool「取到 errored 即重下」。
             if (task.state.value is ImageLoadState.Error) task.retry()
-            // 已下好则秒显(共享/缓存命中)。
-            task.currentFile?.let { binding.image.loadZoomImage(it) }
 
             imageDisposable = task.observeState(lifecycleOwner) { state ->
                 when (state) {
@@ -167,11 +165,15 @@ class ComicPagerAdapter(
                         onPageStatusChanged?.invoke(page.index, TaskStatus.Executing(state.percent))
                     }
                     is ImageLoadState.Success -> {
-                        Timber.d("[ComicPager] page=${page.index} file ready size=${state.file.length()}")
-                        binding.image.loadZoomImage(state.file)
-                        binding.progress.visibility = View.GONE
-                        binding.reload.visibility = View.GONE
-                        onPageStatusChanged?.invoke(page.index, TaskStatus.Finished)
+                        lifecycleOwner.lifecycleScope.launch {
+                            val file = task.verifySuccessForDisplay(state) ?: return@launch
+                            if (binding.root.tag !== page) return@launch
+                            Timber.d("[ComicPager] page=${page.index} file ready ${file.path}")
+                            binding.image.loadZoomImage(file)
+                            binding.progress.visibility = View.GONE
+                            binding.reload.visibility = View.GONE
+                            onPageStatusChanged?.invoke(page.index, TaskStatus.Finished)
+                        }
                     }
                     is ImageLoadState.Error -> {
                         binding.progress.visibility = View.GONE

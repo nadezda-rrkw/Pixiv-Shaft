@@ -3,9 +3,16 @@ package ceui.pixiv.imageloader
 import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -64,6 +71,7 @@ class ImageLoadTaskTest {
                 }
             },
             elapsedRealtime = { 0L },
+            ioDispatcher = Dispatchers.Unconfined,
         )
 
         task.start()
@@ -95,6 +103,7 @@ class ImageLoadTaskTest {
                 }
             },
             elapsedRealtime = { 0L },
+            ioDispatcher = Dispatchers.Unconfined,
         )
 
         task.start()
@@ -128,11 +137,13 @@ class ImageLoadTaskTest {
                 }
             },
             elapsedRealtime = { 0L },
+            ioDispatcher = Dispatchers.Unconfined,
         )
 
         assertEquals(firstFile, task.awaitFile())
         assertTrue(firstFile.delete())
-        assertNull(task.currentFile)
+        // currentFile 是内存快照，不 stat 磁盘；文件已删由 awaitFile 在 IO 上发现并重下。
+        assertEquals(firstFile, task.currentFile)
 
         assertEquals(secondFile, task.awaitFile())
         assertEquals(2, calls)
@@ -149,6 +160,7 @@ class ImageLoadTaskTest {
                 override suspend fun fetch(url: String, onProgress: (Int) -> Unit): File = empty
             },
             elapsedRealtime = { 0L },
+            ioDispatcher = Dispatchers.Unconfined,
         )
 
         task.start()
@@ -175,6 +187,7 @@ class ImageLoadTaskTest {
                 }
             },
             elapsedRealtime = { 0L },
+            ioDispatcher = Dispatchers.Unconfined,
         )
 
         task.start()
@@ -204,6 +217,7 @@ class ImageLoadTaskTest {
             },
             elapsedRealtime = { 0L },
             shouldRetryStall = { true },
+            ioDispatcher = Dispatchers.Unconfined,
         )
 
         task.start()
@@ -228,6 +242,7 @@ class ImageLoadTaskTest {
             },
             elapsedRealtime = { 0L },
             shouldRetryStall = { true },
+            ioDispatcher = Dispatchers.Unconfined,
         )
 
         task.start()
@@ -252,6 +267,7 @@ class ImageLoadTaskTest {
             },
             elapsedRealtime = { 0L },
             shouldRetryStall = { false },
+            ioDispatcher = Dispatchers.Unconfined,
         )
 
         task.start()
@@ -259,6 +275,155 @@ class ImageLoadTaskTest {
 
         assertEquals(1, calls)
         assertTrue(task.state.value is ImageLoadState.Error)
+    }
+
+    @Test
+    fun `start rechecks cached success off caller and redownloads removed file`() = runTest {
+        val first = tempImageFile("recheck-first")
+        val second = tempImageFile("recheck-second")
+        val io = ManualIoDispatcher()
+        var fetches = 0
+        val task = ImageLoadTask(
+            request = ImageRequest("https://i.pximg.net/img-original/img/recheck.jpg"),
+            scope = this,
+            fetcher = object : ImageFetcher {
+                override suspend fun fetch(url: String, onProgress: (Int) -> Unit): File {
+                    fetches += 1
+                    return second
+                }
+            },
+            elapsedRealtime = { 0L },
+            initialFile = first,
+            ioDispatcher = io,
+        )
+
+        task.start()
+        assertEquals("start must not stat on the caller thread", ImageLoadState.Success(first), task.state.value)
+        runCurrent()
+        assertEquals("success verification must be dispatched to IO", 1, io.pending)
+        assertTrue(first.delete())
+
+        for (i in 0 until 8) {
+            while (io.runNext()) Unit
+            runCurrent()
+            if (task.state.value == ImageLoadState.Success(second)) break
+        }
+
+        assertEquals(1, fetches)
+        assertEquals(ImageLoadState.Success(second), task.state.value)
+    }
+
+    @Test
+    fun `fetcher cache hit becomes success without calling fetch`() = runTest {
+        val cached = tempImageFile("peek-cache-hit")
+        var fetches = 0
+        val task = ImageLoadTask(
+            request = ImageRequest("https://i.pximg.net/img-original/img/peek-cache-hit.jpg"),
+            scope = this,
+            fetcher = object : ImageFetcher {
+                override suspend fun peekCached(url: String): File = cached
+                override suspend fun fetch(url: String, onProgress: (Int) -> Unit): File {
+                    fetches += 1
+                    error("fetch must not run when peekCached hit")
+                }
+            },
+            elapsedRealtime = { 0L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        task.start()
+        advanceUntilIdle()
+
+        assertEquals(0, fetches)
+        assertEquals(ImageLoadState.Success(cached), task.state.value)
+    }
+
+    @Test
+    fun `invalidation while success verification is in flight still redownloads and settles awaitFile`() = runTest {
+        val first = tempImageFile("race-first")
+        val second = tempImageFile("race-second")
+        val io = ManualIoDispatcher()
+        var fetches = 0
+        val task = ImageLoadTask(
+            request = ImageRequest("https://i.pximg.net/img-original/img/race.jpg"),
+            scope = this,
+            fetcher = object : ImageFetcher {
+                override suspend fun fetch(url: String, onProgress: (Int) -> Unit): File {
+                    fetches += 1
+                    return second
+                }
+            },
+            elapsedRealtime = { 0L },
+            initialFile = first,
+            ioDispatcher = io,
+        )
+        val waiterScheduler = TestCoroutineScheduler()
+        val waiterScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(waiterScheduler))
+        try {
+            task.start()
+            runCurrent()
+            assertTrue(io.runNext()) // old verification observes the file while it still exists
+
+            assertTrue(first.delete())
+            val waiting = waiterScope.async { runCatching { task.awaitFile() } }
+            waiterScheduler.runCurrent()
+            assertTrue(io.runNext()) // awaitFile observes the deleted file
+            waiterScheduler.runCurrent() // invalidates stale Success and launches a fresh job
+
+            for (i in 0 until 12) {
+                if (waiting.isCompleted) break
+                while (io.runNext()) Unit
+                runCurrent()
+                waiterScheduler.runCurrent()
+            }
+
+            assertTrue("awaitFile must settle after concurrent invalidation", waiting.isCompleted)
+            assertEquals(second, waiting.await().getOrNull())
+            assertEquals(1, fetches)
+            assertEquals(ImageLoadState.Success(second), task.state.value)
+        } finally {
+            waiterScope.cancel()
+        }
+    }
+
+    @Test
+    fun `cache clear invalidates cached original tasks only`() {
+        val originalUrl = "https://i.pximg.net/img-original/img/clear-original.jpg"
+        val thumbUrl = "https://i.pximg.net/c/360x360/clear-thumb.jpg"
+        val file = tempImageFile("clear-original")
+        val original = ImageTaskRegistry.obtain(
+            ImageRequest(originalUrl, isOriginal = true), autoStart = false, initialFile = file,
+        )
+        val thumb = ImageTaskRegistry.obtain(
+            ImageRequest(thumbUrl), autoStart = false, initialFile = file,
+        )
+        try {
+            assertEquals(ImageLoadState.Success(file), original.state.value)
+            assertEquals(ImageLoadState.Success(file), thumb.state.value)
+
+            ImageTaskRegistry.invalidateCachedOriginalFiles()
+
+            assertEquals(ImageLoadState.Idle, original.state.value)
+            assertEquals(ImageLoadState.Success(file), thumb.state.value)
+        } finally {
+            ImageTaskRegistry.remove(originalUrl)
+            ImageTaskRegistry.remove(thumbUrl)
+        }
+    }
+
+    private class ManualIoDispatcher : CoroutineDispatcher() {
+        private val queue = java.util.ArrayDeque<Runnable>()
+        val pending: Int get() = queue.size
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.addLast(block)
+        }
+
+        fun runNext(): Boolean {
+            val next = queue.pollFirst() ?: return false
+            next.run()
+            return true
+        }
     }
 
     private fun tempImageFile(name: String): File {

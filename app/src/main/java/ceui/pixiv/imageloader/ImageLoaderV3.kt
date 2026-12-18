@@ -54,17 +54,38 @@ object ImageLoaderV3 {
         autoStart: Boolean = true,
     ): ImageLoadTask = obtain(ImageRequest(url, isOriginal = true), autoStart)
 
-    /** 无副作用窥探某 url 已下好的文件(占位链/缓存命中用)。 */
+    /** 调用方已在 IO 上探测到可用原图文件时，带着它建任务，命中结果可直接展示。 */
+    internal fun obtainOriginalWithCachedFile(url: String, file: File?): ImageLoadTask =
+        ImageTaskRegistry.obtain(ImageRequest(url, isOriginal = true), autoStart = true, initialFile = file)
+
+    /**
+     * 纯内存快速路径：返回共享任务已成功的当前文件，不 stat 磁盘、不查原图缓存池。
+     * [isOriginal] 仅为兼容旧签名保留；需要确认本地有可用文件用 [probeFile] / [probeFileBlocking]。
+     */
     @JvmStatic
     @JvmOverloads
+    @Suppress("UNUSED_PARAMETER")
     fun peekFile(url: String, isOriginal: Boolean = false): File? =
-        ImageTaskRegistry.peekFile(url, isOriginal)
+        ImageTaskRegistry.peekFile(url)
+
+    /** 真正的本地探测（共享任务 + [isOriginal] 时原图磁盘缓存），内部切 `Dispatchers.IO`。 */
+    @JvmStatic
+    @JvmOverloads
+    suspend fun probeFile(url: String, isOriginal: Boolean = false): File? =
+        withContext(Dispatchers.IO) { ImageTaskRegistry.probeFileBlocking(url, isOriginal) }
+
+    /** [probeFile] 的阻塞版，供已有工作线程的调用方使用（如 Java 扫描执行器）。 */
+    @JvmStatic
+    @JvmOverloads
+    @WorkerThread
+    fun probeFileBlocking(url: String, isOriginal: Boolean = false): File? =
+        ImageTaskRegistry.probeFileBlocking(url, isOriginal)
 
     /**
      * 无副作用地探一次「这个 url 现在能不能**不联网**拿到文件」，供批量写盘场景先分拣再决定并发。
      *
      * 两层，成本从低到高：
-     * 1. [peekFile]：进程内共享任务已成功 → 直接给文件，零 IO；[isOriginal] 时再查原图独立缓存池；
+     * 1. [probeFile]：检查共享任务与原图缓存池（[isOriginal] 时，在 IO 上执行）；
      * 2. 非原图：Glide 磁盘缓存的 cache-only 请求：命中给文件，**未命中立即失败、不发网络请求**
      *    （与 [ceui.lisa.adapters.IllustAdapter] 拿 large 当占位时同一手法）。原图不进 Glide，不查这一层。
      *
@@ -78,7 +99,7 @@ object ImageLoaderV3 {
     @JvmStatic
     @JvmOverloads
     suspend fun peekCachedFile(url: String, isOriginal: Boolean = false): File? {
-        peekFile(url, isOriginal)?.let { return it }
+        probeFile(url, isOriginal)?.let { return it }
         if (isOriginal) {
             return null
         }

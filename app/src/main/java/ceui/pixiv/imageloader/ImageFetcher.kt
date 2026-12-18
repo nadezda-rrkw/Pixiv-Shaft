@@ -28,4 +28,10 @@ interface ImageFetcher {
     /** 需要字节进度的调用方走这里；旧实现仍可只提供百分比。 */
     suspend fun fetchWithProgress(url: String, onProgress: (Progress) -> Unit): File =
         fetch(url) { onProgress(Progress(it)) }
+
+    /**
+     * 下载前的缓存快路径：命中就直接返回可用文件，未命中返回 null 再走 [fetchWithProgress]。
+     * 由 [ImageLoadTask] 在 IO 调度器上调用；默认没有本地缓存层。
+     */
+    suspend fun peekCached(url: String): File? = null
 }

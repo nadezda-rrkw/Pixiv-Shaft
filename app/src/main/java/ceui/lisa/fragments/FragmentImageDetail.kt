@@ -729,11 +729,22 @@ class FragmentImageDetail : BaseFragment<FragmentImageDetailBinding?>() {
 
         // 快照 URL 先解析为本地 File：GlideZoomImageView 分块解码需要真实本地 File，原图任务也只接受 HTTP(S)。
         if (imageUrl?.startsWith(SNAPSHOT_LOCAL_URL_PREFIX) == true) {
-            val source = PageImageSourceResolver.resolveCheap(imageUrl) ?: return
             originalShown = true
             baseBind.progressCircular.visibility = View.GONE
             if (shownTranslatedPath == null) {
-                baseBind.image.loadZoomImage(source.renderModel, requestManager = Glide.with(this))
+                val ctx = context ?: return
+                val illust = mIllust
+                val snapshotUrl = imageUrl
+                localLookupJob = viewLifecycleOwner.lifecycleScope.launch {
+                    val source = PageImageSourceResolver.resolve(
+                        ctx, illust, index, snapshotUrl, allowNetwork = false,
+                    ) as? PageImageSource.Local ?: return@launch
+                    if (shownTranslatedPath != null) return@launch
+                    baseBind.image.loadZoomImage(
+                        source.renderModel,
+                        requestManager = Glide.with(this@FragmentImageDetail),
+                    )
+                }
             }
             return
         }
@@ -777,10 +788,12 @@ class FragmentImageDetail : BaseFragment<FragmentImageDetailBinding?>() {
                     Timber.d("[ImageDetail] local download HIT index=$index uri=$localUri")
                     loadFromLocal(localUri, imageUrl, isUrlMode)
                 } else if (!imageUrl.isNullOrEmpty()) {
-                    if (ImageLoaderV3.peekFile(imageUrl, isOriginal = true) == null) {
+                    val cachedOriginal = ImageLoaderV3.probeFile(imageUrl, isOriginal = true)
+                    if (shownTranslatedPath != null) return@launch
+                    if (cachedOriginal == null) {
                         showLargePlaceholder(illust, imageUrl)
                     }
-                    loadFromNetwork(imageUrl, isUrlMode)
+                    loadFromNetwork(imageUrl, isUrlMode, cachedOriginal)
                 }
             }
             return
@@ -796,14 +809,14 @@ class FragmentImageDetail : BaseFragment<FragmentImageDetailBinding?>() {
      *
      * @param originalUrl 本页原图 url，仅用来和 large 比对：single-page 无 meta 时两者会回退到同一张， 此时占位无意义、直接跳过。
      */
-    private fun showLargePlaceholder(illust: Illust, originalUrl: String) {
+    private suspend fun showLargePlaceholder(illust: Illust, originalUrl: String) {
         val largeUrl = IllustDownload.getUrl(illust, index, Params.IMAGE_RESOLUTION_LARGE)
         if (largeUrl.isNullOrEmpty() || largeUrl == originalUrl) return
 
         val largeTask = ImageLoaderV3.obtain(largeUrl)
         // 已在缓存（B 显过 large）→ 直接秒铺，不必再挂观察。原图仍在后台下，进度条照旧盖在
         // large 上显示原图下载进度（与一级详情页 B 的 large + 进度环体验一致），Success 后再换原图。
-        val cached = largeTask.currentFile
+        val cached = largeTask.currentUsableFile()
         if (cached != null) {
             if (!originalShown && shownTranslatedPath == null) {
                 shownLargePlaceholderFile = cached
@@ -815,8 +828,13 @@ class FragmentImageDetail : BaseFragment<FragmentImageDetailBinding?>() {
         largeDisposable =
             largeTask.observeState(viewLifecycleOwner) { state ->
                 if (state is ImageLoadState.Success && !originalShown && shownTranslatedPath == null) {
-                    shownLargePlaceholderFile = state.file
-                    baseBind.image.loadZoomImage(state.file, requestManager = Glide.with(this))
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        val file = largeTask.verifySuccessForDisplay(state) ?: return@launch
+                        if (!originalShown && shownTranslatedPath == null) {
+                            shownLargePlaceholderFile = file
+                            baseBind.image.loadZoomImage(file, requestManager = Glide.with(this@FragmentImageDetail))
+                        }
+                    }
                 }
             }
     }
@@ -904,21 +922,26 @@ class FragmentImageDetail : BaseFragment<FragmentImageDetailBinding?>() {
             }
     }
 
-    private fun loadFromNetwork(imageUrl: String, isUrlMode: Boolean) {
+    private fun loadFromNetwork(imageUrl: String, isUrlMode: Boolean) =
+        loadFromNetwork(imageUrl, isUrlMode, null)
+
+    private fun loadFromNetwork(imageUrl: String, isUrlMode: Boolean, initialOriginalFile: File?) {
         val owner = viewLifecycleOwner
         // 同一轮展示最多自动恢复一次。下载成功不代表该设备一定能解码，不能无限重下。
         var recoveryAttempted = false
         val shortUrl = imageUrl.substringAfterLast('/')
         // V3 imageloader：同一 url 与一级详情页 IllustAdapter 共享同一个进程级任务/进度/结果，不各下一次。
-        val task = ImageLoaderV3.obtainOriginal(imageUrl)
-        // 上一次(可能在一级详情)失败的话，打开大图时重来一次——对齐旧 TaskPool「取到 errored 任务即换新重下」。
+        val task = if (initialOriginalFile != null) {
+            ImageLoaderV3.obtainOriginalWithCachedFile(imageUrl, initialOriginalFile)
+        } else {
+            ImageLoaderV3.obtainOriginal(imageUrl)
+        }
+        // 上一次(可能在一级详情)失败的话，打开大图时重来一次——对齐旧 TaskPool「取到 errored 任务即重下」。
         if (task.state.value is ImageLoadState.Error) task.retry()
         // 仅当本次真正经历了网络加载等待（非打开即命中内存/原图磁盘缓存），原图渲染到位时才播放收尾触感。
-        var waitedForOriginal =
-            task.state.value !is ImageLoadState.Success &&
-                ImageLoaderV3.peekFile(imageUrl, isOriginal = true) == null
+        var waitedForOriginal = task.state.value !is ImageLoadState.Success
         Timber.d(
-            "[ImageDetail] task acquired. state=${task.state.value}, hasResult=${task.currentFile != null}, url=$shortUrl"
+            "[ImageDetail] task acquired. state=${task.state.value}, url=$shortUrl"
         )
 
         fun renderOriginal(file: File, skipMemoryCache: Boolean = false) {
@@ -986,7 +1009,7 @@ class FragmentImageDetail : BaseFragment<FragmentImageDetailBinding?>() {
                         largeDisposable?.dispose()
                         val file = state.file
                         Timber.d(
-                            "[ImageDetail] result callback. file=${file.absolutePath}, size=${file.length()}, url=$shortUrl"
+                            "[ImageDetail] result callback. file=${file.absolutePath}, url=$shortUrl"
                         )
                         if (shownTranslatedPath == null) {
                             renderOriginal(file, skipMemoryCache = recoveryAttempted)
