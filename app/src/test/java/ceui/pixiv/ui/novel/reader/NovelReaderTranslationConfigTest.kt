@@ -14,9 +14,9 @@ import ceui.pixiv.session.WebSessionManagerTest.MemoryMMKV
 import ceui.pixiv.ui.novel.reader.model.ContentToken
 import ceui.pixiv.ui.translate.AiTranslator
 import ceui.pixiv.ui.translate.GoogleWebTranslator
+import com.google.gson.Gson
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,7 +50,7 @@ class NovelReaderTranslationConfigTest {
         ReflectionHelpers.setField(model, "tokens", listOf(ContentToken.Paragraph(0, 2, "原文")))
         fun enqueue(text: String) {
             server.enqueue(MockResponse().setBody(
-                """{"choices":[{"message":{"content":${JSONObject.quote("[\"$text\"]")}}}]}""",
+                """{"choices":[{"message":{"content":${Gson().toJson("[\"$text\"]")}}}]}""",
             ))
         }
         fun awaitDone() {
@@ -105,7 +105,7 @@ class NovelReaderTranslationConfigTest {
         model.translationState.observeForever(observer)
         try {
             server.enqueue(MockResponse().setBody(
-                """{"choices":[{"message":{"content":${JSONObject.quote("""["译文"]""")}}}]}""",
+                """{"choices":[{"message":{"content":${Gson().toJson("""["译文"]""")}}}]}""",
             ))
             model.startBodyTranslation()
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)

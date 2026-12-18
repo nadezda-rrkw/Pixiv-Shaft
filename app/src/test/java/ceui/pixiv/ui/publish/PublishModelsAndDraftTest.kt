@@ -178,6 +178,43 @@ class PublishModelsAndDraftTest {
     }
 
     @Test
+    fun `draft codec falls back to defaults for missing, null and mistyped fields`() {
+        val decoded = PublishDraftCodec.decode(
+            """
+            {"title":null,"caption":123,
+             "media":[{"uri":"u","size":"12","w":3.9,"h":true,"transcode":null}],
+             "tags":[{"name":"#a","tr":null,"cnt":null}],
+             "comments_enabled":"false"}
+            """.trimIndent(),
+        )
+        assertNotNull(decoded)
+        assertEquals("", decoded!!.title)
+        assertEquals("123", decoded.caption)
+        assertEquals(1, decoded.media.size)
+        assertEquals(12L, decoded.media[0].sizeBytes)
+        assertEquals(3, decoded.media[0].width)
+        assertEquals(0, decoded.media[0].height)
+        assertNull(decoded.media[0].willTranscodeTo)
+        assertEquals(listOf(PublishTagItem(name = "a", translatedName = null, workCount = 0)), decoded.tags)
+        assertFalse(decoded.commentsEnabled)
+        assertTrue(decoded.allowCitationWork)
+        assertTrue(decoded.allowOthersEditTags)
+        assertFalse(decoded.isUserEvent)
+        assertFalse(decoded.guidelinesAcknowledged)
+    }
+
+    @Test
+    fun `draft codec treats malformed boolean strings as false`() {
+        val decoded = PublishDraftCodec.decode(
+            """{"comments_enabled":"abc","allow_citation":"","allow_tag_edit":"TRUE"}""",
+        )
+        assertNotNull(decoded)
+        assertFalse(decoded!!.commentsEnabled)
+        assertFalse(decoded.allowCitationWork)
+        assertTrue(decoded.allowOthersEditTags)
+    }
+
+    @Test
     fun `media preparer detects magic bytes, animated gif, and transcodable formats`() {
         val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
         assertEquals(

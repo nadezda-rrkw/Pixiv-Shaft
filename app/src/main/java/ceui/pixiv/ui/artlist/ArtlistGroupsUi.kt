@@ -39,7 +39,8 @@ import ceui.pixiv.witstudio.theme.ripple
 import ceui.pixiv.witstudio.theme.shape
 import ceui.pixiv.witstudio.theme.v3Font
 import com.bumptech.glide.Glide
-import org.json.JSONArray
+import com.google.gson.JsonArray
+import com.google.gson.JsonParser
 
 /**
  * Harmonized rose semantic accent for NSFW groups and rating indicators.
@@ -68,10 +69,15 @@ internal object ArtlistSearchHistoryStore {
         val raw = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .getString(KEY_TERMS, null) ?: return emptyList()
         return runCatching {
-            val arr = JSONArray(raw)
-            buildList(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val term = arr.optString(i).trim()
+            val arr = JsonParser.parseString(raw).asJsonArray
+            buildList(arr.size()) {
+                for (i in 0 until arr.size()) {
+                    val element = arr.get(i)
+                    val term = when {
+                        element.isJsonNull -> ""
+                        element.isJsonPrimitive -> element.asString
+                        else -> element.toString()
+                    }.trim()
                     if (term.isNotEmpty()) add(term)
                 }
             }
@@ -104,8 +110,8 @@ internal object ArtlistSearchHistoryStore {
     }
 
     private fun save(context: Context, items: List<String>) {
-        val arr = JSONArray()
-        items.forEach(arr::put)
+        val arr = JsonArray()
+        items.forEach { arr.add(it) }
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_TERMS, arr.toString())

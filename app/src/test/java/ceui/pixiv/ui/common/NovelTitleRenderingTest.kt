@@ -27,10 +27,11 @@ import ceui.pixiv.ui.translate.CloudTranslator
 import ceui.pixiv.utils.Event
 import ceui.pixiv.ui.translate.Translator
 import ceui.pixiv.ui.translate.appTranslateTargetLang
+import com.google.gson.Gson
+import com.google.gson.JsonParser
 import kotlinx.coroutines.CompletableDeferred
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -92,12 +93,12 @@ class NovelTitleRenderingTest {
                 isAiTranslateStreaming = false
             }
             fun reply(text: String) = MockResponse().setBody(
-                """{"choices":[{"message":{"content":${JSONObject.quote("[\"$text\"]")}}}]}""",
+                """{"choices":[{"message":{"content":${Gson().toJson("[\"$text\"]")}}}]}""",
             )
             server.enqueue(reply("from-model-a"))
             model.translate(listOf("原文"), "en", AiTranslator)
             awaitTranslation(model)
-            assertEquals("model-a", JSONObject(server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()).getString("model"))
+            assertEquals("model-a", JsonParser.parseString(server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()).asJsonObject.get("model").asString)
             assertEquals("from-model-a", model.title("原文", "en"))
             model.hide()
             Shaft.sSettings.aiTranslateModel = "model-b"
@@ -105,7 +106,7 @@ class NovelTitleRenderingTest {
             model.translate(listOf("原文"), "en", AiTranslator)
             awaitTranslation(model)
             assertEquals("from-model-b", model.title("原文", "en"))
-            assertEquals("model-b", JSONObject(server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()).getString("model"))
+            assertEquals("model-b", JsonParser.parseString(server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()).asJsonObject.get("model").asString)
         } finally {
             store.clear()
             server.shutdown()

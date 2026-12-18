@@ -6,9 +6,11 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import ceui.pixiv.utils.optInt
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import kotlinx.coroutines.ensureActive
-import org.json.JSONArray
-import org.json.JSONObject
 import timber.log.Timber
 import java.io.File
 import java.nio.FloatBuffer
@@ -79,22 +81,22 @@ class MangaOcrRecognizer {
 
         val modelDir = MangaOcrModelManager.modelDir(context, model)
         val configFile = File(modelDir, "config.json")
-        val json = JSONObject(configFile.readText())
+        val json = JsonParser.parseString(configFile.readText()).asJsonObject
 
-        val meanArr = json.getJSONArray("image_mean")
-        val stdArr = json.getJSONArray("image_std")
+        val meanArr = json.requireArray("image_mean")
+        val stdArr = json.requireArray("image_std")
 
         val cfg = OcrConfig(
-            encoderFile = json.getString("encoder_file"),
-            decoderFile = json.getString("decoder_file"),
-            vocabFile = json.getString("vocab_file"),
-            imageSize = json.getInt("image_size"),
-            imageMean = FloatArray(meanArr.length()) { meanArr.getDouble(it).toFloat() },
-            imageStd = FloatArray(stdArr.length()) { stdArr.getDouble(it).toFloat() },
-            bosTokenId = json.getInt("bos_token_id"),
-            eosTokenId = json.getInt("eos_token_id"),
+            encoderFile = json.requireString("encoder_file"),
+            decoderFile = json.requireString("decoder_file"),
+            vocabFile = json.requireString("vocab_file"),
+            imageSize = json.requireInt("image_size"),
+            imageMean = FloatArray(meanArr.size()) { meanArr.get(it).asDouble.toFloat() },
+            imageStd = FloatArray(stdArr.size()) { stdArr.get(it).asDouble.toFloat() },
+            bosTokenId = json.requireInt("bos_token_id"),
+            eosTokenId = json.requireInt("eos_token_id"),
             padTokenId = json.optInt("pad_token_id", 0),
-            vocabSize = json.getInt("vocab_size"),
+            vocabSize = json.requireInt("vocab_size"),
             maxLength = json.optInt("max_length", 300),
         )
         config = cfg
@@ -118,10 +120,10 @@ class MangaOcrRecognizer {
 
         // Load vocabulary
         val vocabFile = File(modelDir, cfg.vocabFile)
-        val vocabArr = JSONArray(vocabFile.readText())
+        val vocabArr = JsonParser.parseString(vocabFile.readText()).asJsonArray
         val vocabList = mutableListOf<String>()
-        for (i in 0 until vocabArr.length()) {
-            vocabList.add(vocabArr.getString(i))
+        for (i in 0 until vocabArr.size()) {
+            vocabList.add(vocabArr.get(i).asString)
         }
         vocab = vocabList
 
@@ -312,3 +314,12 @@ class MangaOcrRecognizer {
         return buffer
     }
 }
+
+private fun JsonObject.requireArray(name: String): JsonArray =
+    get(name)?.takeIf { it.isJsonArray }?.asJsonArray ?: error("missing json array: $name")
+
+private fun JsonObject.requireString(name: String): String =
+    get(name)?.takeIf { it.isJsonPrimitive }?.asString ?: error("missing json string: $name")
+
+private fun JsonObject.requireInt(name: String): Int =
+    get(name)?.takeIf { it.isJsonPrimitive }?.asInt ?: error("missing json int: $name")

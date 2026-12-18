@@ -2,9 +2,16 @@ package ceui.pixiv.ui.publish
 
 import ceui.pixiv.api.model.Illust
 import ceui.pixiv.api.model.UploadTagsResponse
+import ceui.pixiv.utils.optArray
+import ceui.pixiv.utils.optBoolean
+import ceui.pixiv.utils.optInt
+import ceui.pixiv.utils.optLong
+import ceui.pixiv.utils.optString
+import ceui.pixiv.utils.optStringOrNull
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import java.util.Locale
-import org.json.JSONArray
-import org.json.JSONObject
 
 object PublishLimits {
     const val MAX_IMAGES = 200
@@ -294,66 +301,66 @@ object PublishTagParser {
 }
 
 /**
- * 纯 `org.json` 编解码：零 Gson 反射、R8 full mode 安全、支持纯 JVM 单测。
+ * 纯 Gson JSON 树编解码：零反射、R8 full mode 安全、支持纯 JVM 单测。
  */
 object PublishDraftCodec {
     private const val VERSION = 1
 
     fun encode(draft: PublishDraftData): String {
-        val root = JSONObject()
-        root.put("v", VERSION)
-        root.put("title", draft.title)
-        root.put("caption", draft.caption)
-        root.put("age_rating", draft.ageRating.apiValue)
-        root.put("sfw_sexual", draft.sfwSexualContent.apiValue)
-        root.put("ai_type", draft.aiType.apiValue)
-        root.put("visibility", draft.visibility.apiValue)
-        root.put("comments_enabled", draft.commentsEnabled)
-        root.put("allow_citation", draft.allowCitationWork)
-        root.put("allow_tag_edit", draft.allowOthersEditTags)
-        root.put("is_user_event", draft.isUserEvent)
-        root.put("guidelines_ack", draft.guidelinesAcknowledged)
+        val root = JsonObject()
+        root.addProperty("v", VERSION)
+        root.addProperty("title", draft.title)
+        root.addProperty("caption", draft.caption)
+        root.addProperty("age_rating", draft.ageRating.apiValue)
+        root.addProperty("sfw_sexual", draft.sfwSexualContent.apiValue)
+        root.addProperty("ai_type", draft.aiType.apiValue)
+        root.addProperty("visibility", draft.visibility.apiValue)
+        root.addProperty("comments_enabled", draft.commentsEnabled)
+        root.addProperty("allow_citation", draft.allowCitationWork)
+        root.addProperty("allow_tag_edit", draft.allowOthersEditTags)
+        root.addProperty("is_user_event", draft.isUserEvent)
+        root.addProperty("guidelines_ack", draft.guidelinesAcknowledged)
 
-        val mediaArray = JSONArray()
+        val mediaArray = JsonArray()
         draft.media.forEach { item ->
-            mediaArray.put(
-                JSONObject().apply {
-                    put("id", item.id)
-                    put("uri", item.uriString)
-                    put("name", item.displayName)
-                    put("mime", item.mimeType)
-                    put("size", item.sizeBytes)
-                    put("w", item.width)
-                    put("h", item.height)
-                    if (item.willTranscodeTo != null) put("transcode", item.willTranscodeTo)
+            mediaArray.add(
+                JsonObject().apply {
+                    addProperty("id", item.id)
+                    addProperty("uri", item.uriString)
+                    addProperty("name", item.displayName)
+                    addProperty("mime", item.mimeType)
+                    addProperty("size", item.sizeBytes)
+                    addProperty("w", item.width)
+                    addProperty("h", item.height)
+                    if (item.willTranscodeTo != null) addProperty("transcode", item.willTranscodeTo)
                 },
             )
         }
-        root.put("media", mediaArray)
+        root.add("media", mediaArray)
 
-        val tagsArray = JSONArray()
+        val tagsArray = JsonArray()
         draft.tags.forEach { tag ->
-            tagsArray.put(
-                JSONObject().apply {
-                    put("name", tag.name)
-                    if (tag.translatedName != null) put("tr", tag.translatedName)
-                    if (tag.workCount != null) put("cnt", tag.workCount)
+            tagsArray.add(
+                JsonObject().apply {
+                    addProperty("name", tag.name)
+                    if (tag.translatedName != null) addProperty("tr", tag.translatedName)
+                    if (tag.workCount != null) addProperty("cnt", tag.workCount)
                 },
             )
         }
-        root.put("tags", tagsArray)
+        root.add("tags", tagsArray)
         return root.toString()
     }
 
     fun decode(json: String?): PublishDraftData? {
         if (json.isNullOrBlank()) return null
         return runCatching {
-            val root = JSONObject(json)
+            val root = JsonParser.parseString(json).asJsonObject
             val media = mutableListOf<PublishMediaItem>()
-            val mediaArray = root.optJSONArray("media")
+            val mediaArray = root.optArray("media")
             if (mediaArray != null) {
-                for (i in 0 until mediaArray.length()) {
-                    val obj = mediaArray.optJSONObject(i) ?: continue
+                for (i in 0 until mediaArray.size()) {
+                    val obj = mediaArray.get(i).takeIf { it.isJsonObject }?.asJsonObject ?: continue
                     val uri = obj.optString("uri", "")
                     if (uri.isBlank()) continue
                     media += PublishMediaItem(
@@ -369,10 +376,10 @@ object PublishDraftCodec {
                 }
             }
             val tags = mutableListOf<PublishTagItem>()
-            val tagsArray = root.optJSONArray("tags")
+            val tagsArray = root.optArray("tags")
             if (tagsArray != null) {
-                for (i in 0 until tagsArray.length()) {
-                    val obj = tagsArray.optJSONObject(i) ?: continue
+                for (i in 0 until tagsArray.size()) {
+                    val obj = tagsArray.get(i).takeIf { it.isJsonObject }?.asJsonObject ?: continue
                     val name = PublishTagNormalizer.normalize(obj.optString("name", ""))
                     if (name.isEmpty()) continue
                     tags += PublishTagItem(
@@ -387,10 +394,10 @@ object PublishDraftCodec {
                 title = root.optString("title", ""),
                 caption = root.optString("caption", ""),
                 tags = tags.take(PublishLimits.MAX_TAGS),
-                ageRating = PublishAgeRating.fromApi(root.optString("age_rating", null)),
-                sfwSexualContent = PublishSexualContent.fromApi(root.optString("sfw_sexual", null)),
-                aiType = PublishAiType.fromApi(root.optString("ai_type", null)),
-                visibility = PublishVisibility.fromApi(root.optString("visibility", null)),
+                ageRating = PublishAgeRating.fromApi(root.optStringOrNull("age_rating")),
+                sfwSexualContent = PublishSexualContent.fromApi(root.optStringOrNull("sfw_sexual")),
+                aiType = PublishAiType.fromApi(root.optStringOrNull("ai_type")),
+                visibility = PublishVisibility.fromApi(root.optStringOrNull("visibility")),
                 commentsEnabled = root.optBoolean("comments_enabled", true),
                 allowCitationWork = root.optBoolean("allow_citation", true),
                 allowOthersEditTags = root.optBoolean("allow_tag_edit", true),

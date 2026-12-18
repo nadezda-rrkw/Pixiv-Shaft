@@ -1,6 +1,7 @@
 package ceui.pixiv.chat.api
 
-import org.json.JSONObject
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -13,6 +14,8 @@ import org.junit.Test
  * (`parseReplyTo` / `handleMsg`) and `docs/ws-chat-integration.md` §3.
  */
 class ChatFrameReplyToTest {
+
+    private fun parse(json: String): JsonObject = JsonParser.parseString(json).asJsonObject
 
     @Test
     fun `committed image echo retains its history ID in Room`() {
@@ -78,16 +81,16 @@ class ChatFrameReplyToTest {
             text = "同意",
             replyTo = ChatReplyRef(uid = 5, clientMsgId = "cmid-orig-0003", displayName = "ignored", text = "ignored"),
         )
-        val o = JSONObject(json)
-        assertEquals("msg", o.getString("kind"))
-        assertEquals("global", o.getString("room"))
-        val rt = o.getJSONObject("reply_to")
-        assertEquals(5L, rt.getLong("uid"))
-        assertEquals("cmid-orig-0003", rt.getString("client_msg_id"))
+        val o = parse(json)
+        assertEquals("msg", o.get("kind").asString)
+        assertEquals("global", o.get("room").asString)
+        val rt = o.getAsJsonObject("reply_to")
+        assertEquals(5L, rt.get("uid").asLong)
+        assertEquals("cmid-orig-0003", rt.get("client_msg_id").asString)
         // Snapshot fields are server-owned — never sent.
         assertFalse(rt.has("display_name"))
         assertFalse(rt.has("text"))
-        assertEquals(2, rt.length())
+        assertEquals(2, rt.size())
     }
 
     @Test
@@ -98,14 +101,14 @@ class ChatFrameReplyToTest {
             text = "ok",
             replyTo = ChatReplyRef(uid = 5, clientMsgId = "a\"b-0123456"),
         )
-        val o = JSONObject(json)
-        assertEquals(99L, o.getLong("to_uid"))
-        assertEquals("a\"b-0123456", o.getJSONObject("reply_to").getString("client_msg_id"))
+        val o = parse(json)
+        assertEquals(99L, o.get("to_uid").asLong)
+        assertEquals("a\"b-0123456", o.getAsJsonObject("reply_to").get("client_msg_id").asString)
     }
 
     @Test
     fun `no replyTo means no reply_to key on the wire`() {
-        val o = JSONObject(ChatFrameEncoder.msgGlobal("cmid-plain-0004", "hi"))
+        val o = parse(ChatFrameEncoder.msgGlobal("cmid-plain-0004", "hi"))
         assertFalse(o.has("reply_to"))
     }
 }

@@ -1,6 +1,9 @@
 package ceui.pixiv.ui.translate
 
 import ceui.lisa.R
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -24,6 +27,10 @@ class AiTranslatorTest {
 
     private lateinit var server: MockWebServer
 
+    private val gson = Gson()
+
+    private fun parseJson(body: String): JsonObject = JsonParser.parseString(body).asJsonObject
+
     @Before
     fun setUp() {
         server = MockWebServer()
@@ -38,7 +45,7 @@ class AiTranslatorTest {
     private fun baseUrl() = server.url("/v1").toString()
 
     private fun completionJson(content: String) =
-        """{"choices":[{"message":{"role":"assistant","content":${org.json.JSONObject.quote(content)}}}]}"""
+        """{"choices":[{"message":{"role":"assistant","content":${gson.toJson(content)}}}]}"""
 
     /** 组装标准 SSE 响应:每个事件一条 data:,空行分隔,事件流结束。 */
     private fun sse(vararg events: String): MockResponse =
@@ -159,8 +166,8 @@ class AiTranslatorTest {
         val recorded = server.takeRequest()
         assertEquals("/v1/chat/completions", recorded.path)
         assertEquals("Bearer sk-test", recorded.getHeader("Authorization"))
-        val sent = org.json.JSONObject(recorded.body.readUtf8())
-        assertEquals("test-model", sent.getString("model"))
+        val sent = parseJson(recorded.body.readUtf8())
+        assertEquals("test-model", sent.get("model").asString)
         // 兼容推理系模型:不携带 temperature
         assertTrue(!sent.has("temperature"))
     }
@@ -270,8 +277,8 @@ class AiTranslatorTest {
 
         val recorded = server.takeRequest()
         assertEquals("Bearer sk-test", recorded.getHeader("Authorization"))
-        val sent = org.json.JSONObject(recorded.body.readUtf8())
-        assertEquals(true, sent.getBoolean("stream"))
+        val sent = parseJson(recorded.body.readUtf8())
+        assertEquals(true, sent.get("stream").asBoolean)
         assertTrue(sent.has("stream_options"))
     }
 
@@ -316,7 +323,7 @@ class AiTranslatorTest {
         val phases = CopyOnWriteArrayList<AiTranslatePhase>()
         val reasoning = "早".repeat(300) + "😀" + "新".repeat(239)
         server.enqueue(sse(
-            """{"choices":[{"delta":{"reasoning_content":${org.json.JSONObject.quote(reasoning)}}}]}""",
+            """{"choices":[{"delta":{"reasoning_content":${gson.toJson(reasoning)}}}]}""",
             """{"choices":[{"delta":{"content":"你好"}}]}""", "[DONE]",
         ))
         assertEquals("你好", AiTranslator.testConfig(baseUrl(), "", "m", "p", forceStreaming = true, onPhase = { phases.add(it) }))
@@ -403,11 +410,11 @@ class AiTranslatorTest {
         assertEquals("你好，世界！", out)
         assertEquals(2, server.requestCount)
 
-        val first = org.json.JSONObject(server.takeRequest().body.readUtf8())
-        val retried = org.json.JSONObject(server.takeRequest().body.readUtf8())
-        assertEquals(true, first.getBoolean("stream"))
+        val first = parseJson(server.takeRequest().body.readUtf8())
+        val retried = parseJson(server.takeRequest().body.readUtf8())
+        assertEquals(true, first.get("stream").asBoolean)
         assertTrue(first.has("stream_options"))
-        assertEquals(true, retried.getBoolean("stream"))
+        assertEquals(true, retried.get("stream").asBoolean)
         assertTrue(!retried.has("stream_options"))
     }
 
@@ -421,8 +428,8 @@ class AiTranslatorTest {
         assertEquals(3, server.requestCount)
 
         repeat(2) { server.takeRequest() }
-        val fallback = org.json.JSONObject(server.takeRequest().body.readUtf8())
-        assertEquals(false, fallback.getBoolean("stream"))
+        val fallback = parseJson(server.takeRequest().body.readUtf8())
+        assertEquals(false, fallback.get("stream").asBoolean)
     }
 
     @Test

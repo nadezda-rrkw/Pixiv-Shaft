@@ -1,5 +1,8 @@
 package ceui.pixiv.ui.translate
 
+import ceui.pixiv.utils.optArray
+import ceui.pixiv.utils.optString
+import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -7,7 +10,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONArray
 import timber.log.Timber
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
@@ -184,13 +186,12 @@ object GoogleWebTranslator : Translator {
      * 把每条 translated 拼起来,内嵌的 \n 会自然保留。
      */
     private fun parseResponse(body: String): String {
-        val outer = JSONArray(body)
-        val segments = outer.optJSONArray(0) ?: return ""
+        val outer = JsonParser.parseString(body).asJsonArray
+        val segments = outer.optArray(0) ?: return ""
         val sb = StringBuilder()
-        for (i in 0 until segments.length()) {
-            val seg = segments.optJSONArray(i) ?: continue
-            val translated = seg.optString(0, "")
-            sb.append(translated)
+        for (i in 0 until segments.size()) {
+            val seg = segments.optArray(i) ?: continue
+            sb.append(seg.optString(0))
         }
         return sb.toString()
     }

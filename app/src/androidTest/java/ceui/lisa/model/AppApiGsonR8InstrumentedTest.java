@@ -11,7 +11,6 @@ import androidx.lifecycle.LiveData;
 
 import com.google.gson.Gson;
 
-import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -21,6 +20,7 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.lang.reflect.WildcardType;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -144,20 +144,21 @@ public final class AppApiGsonR8InstrumentedTest {
                  "objectId":123,"objectType":"illust","replyTo":14,"title":"title","avatarUrl":"https://example.com/a",
                  "policyVersion":"2026-09-16","objectExtensions":{"illust":{"id":123,"title":"linked"}}}
                 """;
-        JSONObject request = new JSONObject(encodeWire(parseWire(CreatePost.class, createJson)));
-        assertEquals(11, request.length());
-        assertEquals("request-id-123456", request.getString("requestId"));
-        assertEquals("author", request.getString("displayName"));
-        assertEquals("media-1", request.getJSONArray("mediaIds").getString(0));
-        assertEquals(14L, request.getLong("replyTo"));
-        assertEquals("2026-09-16", request.getString("policyVersion"));
-        assertEquals(123L, request.getJSONObject("objectExtensions").getJSONObject("illust").getLong("id"));
+        Map<?, ?> request = parseWireMap(encodeWire(parseWire(CreatePost.class, createJson)));
+        assertEquals(11, request.size());
+        assertEquals("request-id-123456", request.get("requestId"));
+        assertEquals("author", request.get("displayName"));
+        assertEquals("media-1", ((List<?>) request.get("mediaIds")).get(0));
+        assertEquals(14L, ((Number) request.get("replyTo")).longValue());
+        assertEquals("2026-09-16", request.get("policyVersion"));
+        Map<?, ?> extensions = (Map<?, ?>) request.get("objectExtensions");
+        assertEquals(123L, ((Number) ((Map<?, ?>) extensions.get("illust")).get("id")).longValue());
 
-        JSONObject report = new JSONObject(encodeWire(parseWire(PlazaReportRequest.class,
+        Map<?, ?> report = parseWireMap(encodeWire(parseWire(PlazaReportRequest.class,
                 "{\"targetType\":\"post\",\"reason\":\"spam\",\"details\":\"reason\",\"mediaIds\":[\"media-1\"]}")));
-        assertEquals(4, report.length());
-        assertEquals("post", report.getString("targetType"));
-        assertEquals("spam", report.getString("reason"));
+        assertEquals(4, report.size());
+        assertEquals("post", report.get("targetType"));
+        assertEquals("spam", report.get("reason"));
         Object receipt = parseWire(PlazaReportReceipt.class, "{\"id\":1,\"status\":\"pending\",\"duplicate\":false}");
         assertEquals(1L, wireField(receipt, "id"));
         assertEquals("pending", wireField(receipt, "status"));
@@ -192,8 +193,10 @@ public final class AppApiGsonR8InstrumentedTest {
         Object media = wireField(sticker, "media");
         Object resource = ((List<?>) wireField(media, "resourceList")).get(0);
         assertEquals("smile.png", wireField(resource, "url"));
-        JSONObject persisted = new JSONObject(encodeWire(catalog));
-        assertEquals("v1", persisted.getJSONObject("versions").getJSONArray("list").getJSONObject(0).getString("version"));
+        Map<?, ?> persisted = parseWireMap(encodeWire(catalog));
+        Map<?, ?> versions = (Map<?, ?>) persisted.get("versions");
+        List<?> versionList = (List<?>) versions.get("list");
+        assertEquals("v1", ((Map<?, ?>) versionList.get(0)).get("version"));
     }
 
     // Reflect over the Gson shipped in the target APK: androidTest is shrunk separately and
@@ -215,6 +218,10 @@ public final class AppApiGsonR8InstrumentedTest {
             }
         }
         throw new AssertionError("Missing Gson parser accepting String and Class");
+    }
+
+    private static Map<?, ?> parseWireMap(String json) throws Exception {
+        return (Map<?, ?>) parseWire(LinkedHashMap.class, json);
     }
 
     private static String encodeWire(Object value) throws Exception {

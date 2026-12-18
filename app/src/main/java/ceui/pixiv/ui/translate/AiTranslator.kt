@@ -1,6 +1,13 @@
 package ceui.pixiv.ui.translate
 
 import ceui.lisa.activities.Shaft
+import ceui.pixiv.utils.optArray
+import ceui.pixiv.utils.optInt
+import ceui.pixiv.utils.optObject
+import ceui.pixiv.utils.optString
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -20,8 +27,6 @@ import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
-import org.json.JSONArray
-import org.json.JSONObject
 import timber.log.Timber
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -215,7 +220,7 @@ object AiTranslator : Translator {
                 val slice = inputs.subList(from, to)
                 async {
                     try {
-                        val payload = JSONArray().apply { slice.forEach { put(it) } }
+                        val payload = JsonArray().apply { slice.forEach { add(it) } }
                         val reply = requestSemaphore.withPermit {
                             callChatCompletion(
                                 batchPrompt, payload.toString(),
@@ -355,11 +360,11 @@ object AiTranslator : Translator {
             }
             val respBody = readCompletionJsonQuietly(resp, QUICK_REQUEST_TIMEOUT_SECONDS.toInt())
             Timber.d("AiTranslator: HTTP %d %s in %d ms body=%s", resp.code, endpoint, elapsedMs, respBody)
-            val data = JSONObject(respBody).optJSONArray("data")
+            val data = JsonParser.parseString(respBody).asJsonObject.optArray("data")
                 ?: throw IOException("unexpected response: ${respBody.take(200)}")
             buildList {
-                for (i in 0 until data.length()) {
-                    val id = data.optJSONObject(i)?.optString("id").orEmpty()
+                for (i in 0 until data.size()) {
+                    val id = data.optObject(i)?.optString("id").orEmpty()
                     if (id.isNotBlank()) add(id)
                 }
             }
@@ -384,14 +389,6 @@ object AiTranslator : Translator {
     private fun configuredReadTimeout(): Int =
         (Shaft.sSettings?.aiTranslateReadTimeoutSeconds ?: 120)
             .coerceIn(MIN_READ_TIMEOUT_SECONDS, MAX_READ_TIMEOUT_SECONDS)
-
-    /**
-     * Android org.json 的 optString 会把 JSON 字面量 null 转成字符串 "null",
-     * 思考型模型流式 chunk 的 delta 常带 content/reasoning_content: null,
-     * 必须把 null 当缺失处理,否则结果会塞进一串 "nullnullnull…"。
-     */
-    private fun JSONObject.optStringOrEmpty(name: String): String =
-        if (isNull(name)) "" else optString(name)
 
     /**
      * 带重试的 chat/completions 调用:网络 IO / 429 / 5xx 重试一次([RETRY_DELAY_MS] 退避),
@@ -450,16 +447,16 @@ object AiTranslator : Translator {
         // 不带 temperature:推理系模型(o 系列/gpt-5 家族)对非默认值直接 400,缺省值全家通用。
         // 思考参数按设置页选择显式加:默认不加(使用平台默认);DeepSeek 用 thinking.type=disabled;
         // SiliconFlow/千问用 enable_thinking=false;OpenAI 系推理模型用 reasoning_effort=low。
-        val body = JSONObject().apply {
-            put("model", model)
+        val body = JsonObject().apply {
+            addProperty("model", model)
             when (thinkingMode) {
-                1 -> put("thinking", JSONObject().put("type", "disabled"))
-                2 -> put("enable_thinking", false)
-                3 -> put("reasoning_effort", "low")
+                1 -> add("thinking", JsonObject().apply { addProperty("type", "disabled") })
+                2 -> addProperty("enable_thinking", false)
+                3 -> addProperty("reasoning_effort", "low")
             }
-            put("messages", JSONArray().apply {
-                put(JSONObject().put("role", "system").put("content", systemPrompt))
-                put(JSONObject().put("role", "user").put("content", userContent))
+            add("messages", JsonArray().apply {
+                add(JsonObject().apply { addProperty("role", "system"); addProperty("content", systemPrompt) })
+                add(JsonObject().apply { addProperty("role", "user"); addProperty("content", userContent) })
             })
         }
 
@@ -511,17 +508,17 @@ object AiTranslator : Translator {
         endpoint: String,
         apiKey: String,
         model: String,
-        body: JSONObject,
+        body: JsonObject,
         readTimeout: Int,
         onPhase: ((AiTranslatePhase) -> Unit)?,
         includeUsage: Boolean,
         client: OkHttpClient? = null,
     ): String {
         // 复制 body 再改,避免污染调用方共享对象(失败降级/400 重试时不能带残留参数)
-        val requestBody = JSONObject(body.toString()).apply {
-            put("stream", true)
+        val requestBody = body.deepCopy().apply {
+            addProperty("stream", true)
             if (includeUsage) {
-                put("stream_options", JSONObject().put("include_usage", true))
+                add("stream_options", JsonObject().apply { addProperty("include_usage", true) })
             }
         }.toString()
         val builder = Request.Builder()
@@ -543,7 +540,7 @@ object AiTranslator : Translator {
                     private var done = false
                     private var finished = false
                     private var chunks = 0
-                    private var usage: JSONObject? = null
+                    private var usage: JsonObject? = null
                     private val content = StringBuilder()
                     private var reasoningChars = 0
                     private var reasoningPreview = ""
@@ -561,14 +558,14 @@ object AiTranslator : Translator {
                             return
                         }
                         val obj = try {
-                            JSONObject(data)
+                            JsonParser.parseString(data).takeIf { it.isJsonObject }?.asJsonObject
                         } catch (e: Exception) {
-                            return
-                        }
-                        obj.optJSONObject("usage")?.let { usage = it }
-                        val delta = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
+                            null
+                        } ?: return
+                        obj.optObject("usage")?.let { usage = it }
+                        val delta = obj.optArray("choices")?.optObject(0)?.optObject("delta")
                             ?: return
-                        val reasoningDelta = delta.optStringOrEmpty("reasoning_content")
+                        val reasoningDelta = delta.optString("reasoning_content")
                         if (reasoningDelta.isNotEmpty()) {
                             reasoningChars += reasoningDelta.length
                             if (!generating) {
@@ -579,7 +576,7 @@ object AiTranslator : Translator {
                                 }
                             }
                         }
-                        val contentDelta = delta.optStringOrEmpty("content")
+                        val contentDelta = delta.optString("content")
                         if (contentDelta.isNotEmpty()) {
                             content.append(contentDelta)
                             if (!generating) {
@@ -626,7 +623,7 @@ object AiTranslator : Translator {
                         logTokenStats(
                             promptTokens = usage?.optInt("prompt_tokens", -1) ?: -1,
                             completionTokens = usage?.optInt("completion_tokens", -1) ?: -1,
-                            reasoningTokens = usage?.optJSONObject("completion_tokens_details")
+                            reasoningTokens = usage?.optObject("completion_tokens_details")
                                 ?.optInt("reasoning_tokens", -1)
                                 ?: usage?.optInt("reasoning_tokens", -1)
                                 ?: -1,
@@ -706,7 +703,7 @@ object AiTranslator : Translator {
      *
      * 部分网关(尤其国内中转)会把完整 JSON 发过来,但不及时关流 / chunked 不封尾,
      * 此时 body.string() 会一直等到 readTimeout —— 表现为「内容收到了还在傻等」。
-     * 这里每读一段就尝试解析,闭合的 JSONObject 一到手立即返回。
+     * 这里每读一段就尝试解析,闭合的 JSON 对象一到手立即返回。
      * 注意要从累计字节整体解码(不能逐段拼 String),否则 UTF-8 多字节字符跨块会被截成乱码。
      */
     private fun readCompletionJsonQuietly(response: Response, readTimeoutSeconds: Int): String {
@@ -729,10 +726,9 @@ object AiTranslator : Translator {
         return String(bytes.toByteArray(), Charsets.UTF_8)
     }
 
-    /** 整段文本能解析成完整 JSONObject,就认为响应内容已到齐。 */
+    /** 整段文本能解析成完整 JSON 对象,就认为响应内容已到齐。 */
     private fun isCompleteJsonObject(text: String): Boolean = try {
-        JSONObject(text)
-        true
+        JsonParser.parseString(text).isJsonObject
     } catch (e: Exception) {
         false
     }
@@ -746,12 +742,12 @@ object AiTranslator : Translator {
         endpoint: String,
         apiKey: String,
         model: String,
-        body: JSONObject,
+        body: JsonObject,
         readTimeout: Int,
         client: OkHttpClient? = null,
     ): String {
         // 复制 body 再改:流式降级过来时原对象可能已带 stream/stream_options
-        val requestBody = JSONObject(body.toString()).apply { put("stream", false) }.toString()
+        val requestBody = body.deepCopy().apply { addProperty("stream", false) }.toString()
         val builder = Request.Builder().url(endpoint).post(requestBody.toRequestBody(JSON_MEDIA_TYPE))
         if (apiKey.isNotBlank()) {
             builder.header("Authorization", "Bearer $apiKey")
@@ -770,10 +766,10 @@ object AiTranslator : Translator {
             }
             val respBody = readCompletionJsonQuietly(resp, readTimeout)
             Timber.d("AiTranslator: HTTP %d %s in %d ms body=%s", resp.code, endpoint, elapsedMs, respBody)
-            val root = JSONObject(respBody)
-            val message = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-            val reasoningContent = message?.optStringOrEmpty("reasoning_content").orEmpty()
-            val content = message?.optStringOrEmpty("content")
+            val root = JsonParser.parseString(respBody).asJsonObject
+            val message = root.optArray("choices")?.optObject(0)?.optObject("message")
+            val reasoningContent = message?.optString("reasoning_content").orEmpty()
+            val content = message?.optString("content")
             if (content.isNullOrBlank()) {
                 // 思考型模型把答案留在 reasoning_content、content 为空时会走到这,
                 // 打一行带耗时的日志方便确认是不是这种情况。
@@ -804,8 +800,8 @@ object AiTranslator : Translator {
      * OpenAI 系把 reasoning 放在 usage.completion_tokens_details.reasoning_tokens,
      * 部分兼容端点直接给 usage.reasoning_tokens;都没有就只报耗时 + reasoning_content 长度。
      */
-    private fun logUsageStats(root: JSONObject, elapsedMs: Long, reasoningContentLen: Int) {
-        val usage = root.optJSONObject("usage")
+    private fun logUsageStats(root: JsonObject, elapsedMs: Long, reasoningContentLen: Int) {
+        val usage = root.optObject("usage")
         if (usage == null) {
             logTokenStats(-1, -1, -1, elapsedMs, reasoningContentLen)
             return
@@ -813,7 +809,7 @@ object AiTranslator : Translator {
         logTokenStats(
             promptTokens = usage.optInt("prompt_tokens", -1),
             completionTokens = usage.optInt("completion_tokens", -1),
-            reasoningTokens = usage.optJSONObject("completion_tokens_details")
+            reasoningTokens = usage.optObject("completion_tokens_details")
                 ?.optInt("reasoning_tokens", -1)
                 ?: usage.optInt("reasoning_tokens", -1),
             elapsedMs = elapsedMs,
@@ -891,7 +887,8 @@ object AiTranslator : Translator {
      */
     internal fun apiErrorMessage(code: Int, body: String): String {
         val message = try {
-            JSONObject(body).optJSONObject("error")?.optStringOrEmpty("message")
+            JsonParser.parseString(body).takeIf { it.isJsonObject }?.asJsonObject
+                ?.optObject("error")?.optString("message")
         } catch (e: Exception) {
             null
         }
@@ -918,10 +915,15 @@ object AiTranslator : Translator {
             .removeSuffix("```")
             .trim()
         return try {
-            val arr = JSONArray(stripped)
-            List(arr.length()) {
-                val v = arr.opt(it)
-                if (v == null || v == JSONObject.NULL) "" else v.toString()
+            val arr = JsonParser.parseString(stripped).takeIf { it.isJsonArray }?.asJsonArray
+                ?: return null
+            List(arr.size()) { i ->
+                val v = arr.get(i)
+                when {
+                    v.isJsonNull -> ""
+                    v.isJsonPrimitive -> v.asString
+                    else -> v.toString()
+                }
             }
         } catch (e: Exception) {
             null

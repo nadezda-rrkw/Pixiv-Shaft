@@ -13,11 +13,11 @@ import ceui.pixiv.ui.novel.reader.model.ContentToken
 import ceui.pixiv.ui.novel.reader.model.TranslationRole
 import ceui.pixiv.ui.novel.reader.settings.ReaderParagraphSpacingMigrationTest.MemoryMMKV
 import ceui.pixiv.ui.translate.appTranslateTargetLang
+import com.google.gson.Gson
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
-import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -63,7 +63,7 @@ class NovelReaderTargetLanguageTest {
         ReflectionHelpers.setField(model, "tokens", listOf(ContentToken.Paragraph(0, 4, "こんにちは")))
         fun enqueue(text: String) {
             server.enqueue(MockResponse().setBody(
-                """{"choices":[{"message":{"content":${JSONObject.quote("[\"$text\"]")}}}]}""",
+                """{"choices":[{"message":{"content":${Gson().toJson("[\"$text\"]")}}}]}""",
             ))
         }
         fun awaitDone() {
@@ -136,7 +136,7 @@ class NovelReaderTargetLanguageTest {
                     val body = request.body.readUtf8()
                     return if (body.contains("Korean")) {
                         MockResponse().setBody(
-                            """{"choices":[{"message":{"content":${JSONObject.quote("""["안녕하세요"]""")}}}]}""",
+                            """{"choices":[{"message":{"content":${Gson().toJson("""["안녕하세요"]""")}}}]}""",
                         )
                     } else {
                         MockResponse().setResponseCode(500).setBodyDelay(200, TimeUnit.MILLISECONDS)
