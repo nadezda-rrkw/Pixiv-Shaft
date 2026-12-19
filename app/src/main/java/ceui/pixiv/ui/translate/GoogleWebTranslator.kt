@@ -3,6 +3,8 @@ package ceui.pixiv.ui.translate
 import ceui.pixiv.utils.optArray
 import ceui.pixiv.utils.optString
 import com.google.gson.JsonParser
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -11,8 +13,6 @@ import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import timber.log.Timber
-import java.util.concurrent.TimeUnit
-import kotlin.coroutines.coroutineContext
 
 /**
  * 走免费 web 端点 translate.googleapis.com 的 Translator 实现。

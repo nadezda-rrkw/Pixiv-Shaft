@@ -454,10 +454,23 @@ object AiTranslator : Translator {
                 2 -> addProperty("enable_thinking", false)
                 3 -> addProperty("reasoning_effort", "low")
             }
-            add("messages", JsonArray().apply {
-                add(JsonObject().apply { addProperty("role", "system"); addProperty("content", systemPrompt) })
-                add(JsonObject().apply { addProperty("role", "user"); addProperty("content", userContent) })
-            })
+            add(
+                "messages",
+                JsonArray().apply {
+                    add(
+                        JsonObject().apply {
+                            addProperty("role", "system")
+                            addProperty("content", systemPrompt)
+                        }
+                    )
+                    add(
+                        JsonObject().apply {
+                            addProperty("role", "user")
+                            addProperty("content", userContent)
+                        }
+                    )
+                }
+            )
         }
 
         // 请求体已就绪,马上要向 AI 接口发 POST(可能已烧 Token)。
