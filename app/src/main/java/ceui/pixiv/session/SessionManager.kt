@@ -56,6 +56,7 @@ object SessionManager {
     }
 
     private val sessionLock = Any()
+
     @Volatile private var logoutInProgress = false
     private var sessionGeneration = 0L
     private val accountSwitchInProgress = AtomicBoolean(false)
@@ -738,17 +739,21 @@ object SessionManager {
         val existing = _loggedInAccount.value ?: return
         val existingUser = existing.user ?: return
         if (existing.refresh_token.isNullOrEmpty() || existing.access_token.isNullOrEmpty()) return
+        val refreshedUser =
+            if (freshPremium == null && freshXRestrict == null) {
+                existingUser
+            } else {
+                existingUser.copy(
+                    is_premium = freshPremium ?: existingUser.is_premium,
+                    x_restrict = freshXRestrict ?: existingUser.x_restrict,
+                )
+            }
         val updated =
             existing.copy(
                 access_token = accessToken,
                 refresh_token = refreshToken,
                 expires_in = expiresIn,
-                user =
-                    if (freshPremium == null && freshXRestrict == null) existingUser
-                    else existingUser.copy(
-                        is_premium = freshPremium ?: existingUser.is_premium,
-                        x_restrict = freshXRestrict ?: existingUser.x_restrict,
-                    ),
+                user = refreshedUser,
             )
         var applied = false
         synchronized(sessionLock) {
