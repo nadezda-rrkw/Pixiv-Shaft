@@ -3,11 +3,11 @@ package ceui.pixiv.imageloader
 import androidx.annotation.WorkerThread
 import ceui.lisa.activities.Shaft
 import ceui.pixiv.cache.OriginalImageCacheManager
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import timber.log.Timber
-import java.io.File
 
 /**
  * 进程级的共享任务注册表 —— V3 图片加载系统「共享 + 保留」的核心。

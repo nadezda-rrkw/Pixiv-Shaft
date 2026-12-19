@@ -51,14 +51,19 @@ class DownloadImageSharingTest {
     @Test fun `save joins running display fetch and receives its existing progress and file`() = runTest(dispatcher) {
         val result = CompletableDeferred<File>()
         var fetches = 0
-        val image = ImageLoadTask(ImageRequest("https://example.test/shared.jpg"), this,
+        val image = ImageLoadTask(
+            ImageRequest("https://example.test/shared.jpg"),
+            this,
             object : ImageFetcher {
                 override suspend fun fetch(url: String, onProgress: (Int) -> Unit): File {
                     fetches++
                     onProgress(42)
                     return result.await()
                 }
-            }, { 0L }, ioDispatcher = Dispatchers.Unconfined)
+            },
+            { 0L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
         image.start()
         runCurrent()
 
@@ -90,13 +95,18 @@ class DownloadImageSharingTest {
 
     @Test fun `pausing save interrupts only the waiter and display still completes`() = runTest(dispatcher) {
         val result = CompletableDeferred<File>()
-        val image = ImageLoadTask(ImageRequest("https://example.test/cancel.jpg"), this,
+        val image = ImageLoadTask(
+            ImageRequest("https://example.test/cancel.jpg"),
+            this,
             object : ImageFetcher {
                 override suspend fun fetch(url: String, onProgress: (Int) -> Unit): File {
                     onProgress(31)
                     return result.await()
                 }
-            }, { 0L }, ioDispatcher = Dispatchers.Unconfined)
+            },
+            { 0L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
         image.start()
         runCurrent()
         val joined = CountDownLatch(1)
@@ -120,13 +130,18 @@ class DownloadImageSharingTest {
 
     @Test fun `shared fetch failure fails the save instead of hanging or claiming success`() = runTest(dispatcher) {
         val result = CompletableDeferred<File>()
-        val image = ImageLoadTask(ImageRequest("https://example.test/fail.jpg"), this,
+        val image = ImageLoadTask(
+            ImageRequest("https://example.test/fail.jpg"),
+            this,
             object : ImageFetcher {
                 override suspend fun fetch(url: String, onProgress: (Int) -> Unit): File {
                     onProgress(11)
                     return result.await()
                 }
-            }, { 0L }, ioDispatcher = Dispatchers.Unconfined)
+            },
+            { 0L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
         image.start()
         runCurrent()
         val joined = CountDownLatch(1)
@@ -155,10 +170,15 @@ class DownloadImageSharingTest {
 
     @Test fun `cache evicted before save observes success fails instead of occupying a slot forever`() = runTest(dispatcher) {
         val result = CompletableDeferred<File>()
-        val image = ImageLoadTask(ImageRequest("https://example.test/evicted.jpg"), this,
+        val image = ImageLoadTask(
+            ImageRequest("https://example.test/evicted.jpg"),
+            this,
             object : ImageFetcher {
                 override suspend fun fetch(url: String, onProgress: (Int) -> Unit): File = result.await()
-            }, { 0L }, ioDispatcher = Dispatchers.Unconfined)
+            },
+            { 0L },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
         val waiterScheduler = TestCoroutineScheduler()
         val waiterScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(waiterScheduler))
         try {

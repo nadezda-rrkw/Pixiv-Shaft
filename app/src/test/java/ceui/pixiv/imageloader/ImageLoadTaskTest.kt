@@ -392,10 +392,14 @@ class ImageLoadTaskTest {
         val thumbUrl = "https://i.pximg.net/c/360x360/clear-thumb.jpg"
         val file = tempImageFile("clear-original")
         val original = ImageTaskRegistry.obtain(
-            ImageRequest(originalUrl, isOriginal = true), autoStart = false, initialFile = file,
+            ImageRequest(originalUrl, isOriginal = true),
+            autoStart = false,
+            initialFile = file,
         )
         val thumb = ImageTaskRegistry.obtain(
-            ImageRequest(thumbUrl), autoStart = false, initialFile = file,
+            ImageRequest(thumbUrl),
+            autoStart = false,
+            initialFile = file,
         )
         try {
             assertEquals(ImageLoadState.Success(file), original.state.value)

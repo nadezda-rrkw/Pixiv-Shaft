@@ -233,7 +233,9 @@ class ImageLoadTask(
                         _state.update {
                             if (it is ImageLoadState.Loading) {
                                 ImageLoadState.Loading(progress.percent, progress.bytesRead, progress.totalBytes)
-                            } else it
+                            } else {
+                                it
+                            }
                         }
                     }
                 }

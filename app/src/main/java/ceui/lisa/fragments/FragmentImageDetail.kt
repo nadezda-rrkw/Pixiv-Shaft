@@ -737,7 +737,11 @@ class FragmentImageDetail : BaseFragment<FragmentImageDetailBinding?>() {
                 val snapshotUrl = imageUrl
                 localLookupJob = viewLifecycleOwner.lifecycleScope.launch {
                     val source = PageImageSourceResolver.resolve(
-                        ctx, illust, index, snapshotUrl, allowNetwork = false,
+                        ctx,
+                        illust,
+                        index,
+                        snapshotUrl,
+                        allowNetwork = false,
                     ) as? PageImageSource.Local ?: return@launch
                     if (shownTranslatedPath != null) return@launch
                     baseBind.image.loadZoomImage(

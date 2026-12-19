@@ -88,9 +88,11 @@ class SlideshowStaleCacheTest {
             initialFile = stale,
             ioDispatcher = Dispatchers.Unconfined,
         )
+
         @Suppress("UNCHECKED_CAST")
         val taskMap = ReflectionHelpers.getField<MutableMap<String, ImageLoadTask>>(
-            ImageTaskRegistry, "taskMap",
+            ImageTaskRegistry,
+            "taskMap",
         )
         taskMap[url] = task
         assertTrue(stale.delete())
